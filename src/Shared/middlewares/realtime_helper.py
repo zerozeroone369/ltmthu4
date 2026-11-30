@@ -23,3 +23,4 @@ class ConnectionManager:
 
 
 manager = ConnectionManager()
+send_notification = manager.send_notification
