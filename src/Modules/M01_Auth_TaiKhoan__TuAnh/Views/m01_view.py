@@ -31,6 +31,7 @@ class _CommunityCascadeSelector(ttk.Frame):
         self._vars: list[tk.StringVar] = []
         self._combos: list[ttk.Combobox] = []
         self._pending_chain_ids: list[int] = []
+        self._auto_select: bool = True
 
         for idx, (_, label) in enumerate(_COMMUNITY_LEVELS):
             row = idx // 2
@@ -46,8 +47,13 @@ class _CommunityCascadeSelector(ttk.Frame):
         self.columnconfigure(1, weight=1)
         self.columnconfigure(3, weight=1)
 
-    def load_roots(self, preselect_chain_ids: list[int] | None = None) -> None:
+    def load_roots(self, preselect_chain_ids: list[int] | None = None, auto_select: bool = True) -> None:
         self._pending_chain_ids = list(preselect_chain_ids or [])
+        self._auto_select = auto_select
+        for lvl in range(len(_COMMUNITY_LEVELS)):
+            self._level_items[lvl] = []
+            self._vars[lvl].set("")
+            self._combos[lvl]["values"] = []
         self._fetch_children(0, None)
 
     def get_selected_lop_id(self) -> int | None:
@@ -100,7 +106,10 @@ class _CommunityCascadeSelector(ttk.Frame):
                     self._on_error(f"Không tải được danh sách cộng đồng: {err_msg}")
                 self._apply_items(level_idx, items)
 
-            self.after(0, apply)
+            try:
+                self.after(0, apply)
+            except (tk.TclError, RuntimeError):
+                pass
 
         threading.Thread(target=worker, daemon=True).start()
 
@@ -112,13 +121,19 @@ class _CommunityCascadeSelector(ttk.Frame):
             self._vars[level_idx].set("")
             return
 
-        chosen_idx = 0
+        chosen_idx: int | None = None
         if level_idx < len(self._pending_chain_ids):
             target_id = self._pending_chain_ids[level_idx]
             for i, it in enumerate(items):
                 if int(it["MaCongDong"]) == int(target_id):
                     chosen_idx = i
                     break
+        if chosen_idx is None and self._auto_select:
+            chosen_idx = 0
+
+        if chosen_idx is None:
+            self._vars[level_idx].set("")
+            return
 
         self._combos[level_idx].current(chosen_idx)
         if level_idx + 1 < len(_COMMUNITY_LEVELS):
@@ -129,10 +144,19 @@ class _CommunityCascadeSelector(ttk.Frame):
 class Module01View(ttk.Frame):
     """Màn hình Desktop Tkinter (KHÔNG phải Web) cho M1 — tích hợp M10 khi là Admin."""
 
-    def __init__(self, parent, server_url: str = "http://127.0.0.1:8000", on_auth_success=None):
+    def __init__(
+        self,
+        parent,
+        server_url: str = "http://127.0.0.1:8000",
+        on_auth_success=None,
+        get_server_url=None,
+        on_logout=None,
+    ):
         super().__init__(parent, padding=12)
         self.server_url = server_url or "http://127.0.0.1:8000"
         self.on_auth_success = on_auth_success
+        self._get_server_url_cb = get_server_url
+        self.on_logout = on_logout
         self.access_token: str = ""
         self.current_user: dict | None = None
         self._admin_view = None
@@ -141,11 +165,18 @@ class Module01View(ttk.Frame):
         self._build_tabs()
 
     def get_server_url(self) -> str:
-        master_var = getattr(self.master, "url_var", None)
-        if master_var is not None:
-            val = master_var.get().strip().rstrip("/")
+        if callable(self._get_server_url_cb):
+            val = (self._get_server_url_cb() or "").strip().rstrip("/")
             if val:
                 return val
+        widget = self.master
+        while widget is not None:
+            master_var = getattr(widget, "url_var", None)
+            if master_var is not None:
+                val = master_var.get().strip().rstrip("/")
+                if val:
+                    return val
+            widget = getattr(widget, "master", None)
         return self.server_url.strip().rstrip("/")
 
     def get_token(self) -> str:
@@ -319,10 +350,14 @@ class Module01View(ttk.Frame):
 
         cls_frame = ttk.LabelFrame(self.profile_tab, text="Chuyển lớp sinh hoạt (5 cấp)", padding=10)
         cls_frame.pack(fill="x", pady=8)
+        self.prof_cascade_err_lbl = ttk.Label(cls_frame, text="", foreground="#dc2626")
         self.prof_cascade = _CommunityCascadeSelector(
-            cls_frame, self.get_server_url, on_error=lambda msg: self._set_status(msg, True)
+            cls_frame,
+            self.get_server_url,
+            on_error=lambda msg: self.prof_cascade_err_lbl.config(text=msg),
         )
         self.prof_cascade.pack(fill="x")
+        self.prof_cascade_err_lbl.pack(anchor="w", pady=(2, 0))
 
         priv = ttk.LabelFrame(self.profile_tab, text="Cài đặt Quyền riêng tư", padding=10)
         priv.pack(fill="x", pady=(0, 8))
@@ -413,14 +448,15 @@ class Module01View(ttk.Frame):
         self.priv_email.set(priv.get("hienEmail", "CongDong"))
         self.priv_post.set(priv.get("hienBaiViet", "CongDong"))
 
+        self.prof_cascade_err_lbl.config(text="")
         chain = user.get("community_chain") or []
         if chain:
             chain_text = " › ".join(item.get("TenCongDong", "") for item in chain)
             self.prof_chain_lbl.config(text=f"Chuỗi cộng đồng: {chain_text}")
-            self.prof_cascade.load_roots([int(item["MaCongDong"]) for item in chain])
+            self.prof_cascade.load_roots([int(item["MaCongDong"]) for item in chain], auto_select=False)
         else:
             self.prof_chain_lbl.config(text="Chuỗi cộng đồng: (Chưa gắn lớp)")
-            self.prof_cascade.load_roots()
+            self.prof_cascade.load_roots(auto_select=False)
 
     def _handle_login(self) -> None:
         email = self.login_email.get().strip()
@@ -497,6 +533,8 @@ class Module01View(ttk.Frame):
             self._refresh_session_ui()
             self.notebook.select(self.login_tab)
             self._set_status("Đã đăng xuất khỏi hệ thống.", False)
+            if callable(self.on_logout):
+                self.on_logout()
 
         self._run_async(lambda: http_json(f"{base}/api/m01/auth/logout", "POST", {}, token=tok), on_done)
 

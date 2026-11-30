@@ -108,6 +108,9 @@ def list_posts(
     search: str = "",
     limit: int = 50,
     offset: int = 0,
+    viewer_id: int | None = None,
+    blocked_ids: set[int] | None = None,
+    friend_ids: set[int] | None = None,
 ) -> list[dict]:
     """List active BaiViet rows joined with author and CongDong display fields."""
     clauses: list[str] = ['b."TrangThai" = %s', 'u."TrangThai" = %s']
@@ -123,6 +126,35 @@ def list_posts(
         clauses.append('(b."NoiDung" ILIKE %s OR u."HoTen" ILIKE %s)')
         pattern = f"%{search.strip()}%"
         params.extend([pattern, pattern])
+
+    if viewer_id is not None:
+        if blocked_ids:
+            clauses.append('b."MaNguoiDung" <> ALL(%s)')
+            params.append(list(blocked_ids))
+        friend_list = list(friend_ids or ())
+        clauses.append(
+            """(
+                b."MaNguoiDung" = %s
+                OR COALESCE(
+                    CASE
+                        WHEN u."CaiDatRiengTu" ~ '^\\s*\\{.*\\}\\s*$'
+                        THEN (u."CaiDatRiengTu"::jsonb ->> 'hienBaiViet')
+                    END,
+                    'CongDong'
+                ) = 'CongDong'
+                OR (
+                    COALESCE(
+                        CASE
+                            WHEN u."CaiDatRiengTu" ~ '^\\s*\\{.*\\}\\s*$'
+                            THEN (u."CaiDatRiengTu"::jsonb ->> 'hienBaiViet')
+                        END,
+                        'CongDong'
+                    ) = 'BanBe'
+                    AND b."MaNguoiDung" = ANY(%s)
+                )
+            )"""
+        )
+        params.extend([viewer_id, friend_list])
 
     where_sql = " AND ".join(clauses)
     with get_conn() as conn, conn.cursor() as cur:
@@ -362,31 +394,57 @@ def toggle_post_like(
                 """,
                 (post_id,),
             )
-            likes = int(cur.fetchone()["SoLuotThich"])
+            post_row = cur.fetchone()
+            if not post_row:
+                conn.rollback()
+                raise ValueError("POST_NOT_FOUND")
+            likes = int(post_row["SoLuotThich"])
             conn.commit()
             return {"liked": False, "so_luot_thich": likes, "notification": None}
 
-        cur.execute(
-            """
-            INSERT INTO "TuongTac" ("MaBaiViet", "MaNguoiDung", "LoaiTuongTac")
-            VALUES (%s, %s, 'Thich')
-            """,
-            (post_id, user_id),
-        )
-        cur.execute(
-            """
-            UPDATE "BaiViet"
-            SET "SoLuotThich" = "SoLuotThich" + 1
-            WHERE "MaBaiViet" = %s
-            RETURNING "SoLuotThich"
-            """,
-            (post_id,),
-        )
-        likes = int(cur.fetchone()["SoLuotThich"])
-        if notification:
-            _insert_notification_tx(cur, notification)
-        conn.commit()
-        return {"liked": True, "so_luot_thich": likes, "notification": notification}
+        try:
+            cur.execute(
+                """
+                INSERT INTO "TuongTac" ("MaBaiViet", "MaNguoiDung", "LoaiTuongTac")
+                VALUES (%s, %s, 'Thich')
+                """,
+                (post_id, user_id),
+            )
+            cur.execute(
+                """
+                UPDATE "BaiViet"
+                SET "SoLuotThich" = "SoLuotThich" + 1
+                WHERE "MaBaiViet" = %s
+                RETURNING "SoLuotThich"
+                """,
+                (post_id,),
+            )
+            post_row = cur.fetchone()
+            if not post_row:
+                conn.rollback()
+                raise ValueError("POST_NOT_FOUND")
+            likes = int(post_row["SoLuotThich"])
+            if notification:
+                _insert_notification_tx(cur, notification)
+            conn.commit()
+            return {"liked": True, "so_luot_thich": likes, "notification": notification}
+        except psycopg.errors.UniqueViolation:
+            conn.rollback()
+            cur.execute(
+                'SELECT "SoLuotThich" FROM "BaiViet" WHERE "MaBaiViet" = %s',
+                (post_id,),
+            )
+            post_row = cur.fetchone()
+            if not post_row:
+                raise ValueError("POST_NOT_FOUND")
+            return {
+                "liked": True,
+                "so_luot_thich": int(post_row["SoLuotThich"]),
+                "notification": None,
+            }
+        except psycopg.errors.ForeignKeyViolation as exc:
+            conn.rollback()
+            raise ValueError("POST_NOT_FOUND") from exc
 
 
 def search_students(

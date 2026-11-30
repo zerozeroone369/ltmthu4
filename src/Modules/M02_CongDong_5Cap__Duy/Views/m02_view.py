@@ -48,6 +48,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         self._level_items: list[list[dict]] = [[] for _ in _LEVELS]
         self._all_items_by_id: dict[int, dict] = {}
         self._parent_choices: list[dict] = []
+        self._editing_parent_id: int | None = None
 
         self._build_header()
         self._build_notebook()
@@ -214,6 +215,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         ttk.Label(form, text="Đơn vị cha:").grid(row=1, column=0, sticky="w", pady=3)
         self.parent_cb = ttk.Combobox(form, textvariable=self.form_parent, state="readonly", width=36)
         self.parent_cb.grid(row=1, column=1, columnspan=3, sticky="ew", pady=3)
+        self.parent_cb.bind("<<ComboboxSelected>>", self._on_parent_selected)
 
         ttk.Label(form, text="Ký hiệu:").grid(row=2, column=0, sticky="w", pady=3)
         ttk.Entry(form, textvariable=self.form_code, width=18).grid(row=2, column=1, sticky="w", pady=3)
@@ -392,7 +394,11 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
 
         self._run_async(lambda: http_json(url, "GET", token=tok), on_done)
 
-    def _sync_parent_choices(self) -> None:
+    def _on_parent_selected(self, _event=None) -> None:
+        if self.edit_id_var.get().strip():
+            self._editing_parent_id = self._selected_parent_id()
+
+    def _sync_parent_choices(self, preserve_parent_id: int | None = None) -> None:
         cap = self.form_level.get()
         expected = _EXPECTED_PARENT.get(cap)
         if expected is None:
@@ -400,11 +406,34 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             self.parent_cb["values"] = ["(Không có - cấp Trường)"]
             self.form_parent.set("(Không có - cấp Trường)")
             return
+
+        target_parent = (
+            preserve_parent_id
+            if preserve_parent_id is not None
+            else (self._editing_parent_id if self.edit_id_var.get().strip() else None)
+        )
         candidates = [it for it in self._all_items_by_id.values() if it.get("CapDo") == expected]
+        if target_parent is not None and not any(int(c["MaCongDong"]) == int(target_parent) for c in candidates):
+            candidates = [
+                {
+                    "MaCongDong": int(target_parent),
+                    "TenCongDong": "(Cha hiện tại — không hoạt động/ngoài danh sách)",
+                    "KyHieu": "-",
+                    "CapDo": expected,
+                },
+                *candidates,
+            ]
         self._parent_choices = candidates
         labels = [f"#{it['MaCongDong']} - {it['TenCongDong']} ({it.get('KyHieu') or '-'})" for it in candidates]
         self.parent_cb["values"] = labels
-        if labels and self.form_parent.get() not in labels:
+        if target_parent is not None:
+            for idx, cand in enumerate(candidates):
+                if int(cand["MaCongDong"]) == int(target_parent):
+                    self.parent_cb.current(idx)
+                    return
+        if not labels:
+            self.form_parent.set("")
+        elif self.form_parent.get() not in labels:
             self.parent_cb.current(0)
 
     def _selected_parent_id(self) -> int | None:
@@ -413,7 +442,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         idx = self.parent_cb.current()
         if 0 <= idx < len(self._parent_choices):
             return int(self._parent_choices[idx]["MaCongDong"])
-        return None
+        return self._editing_parent_id if self.edit_id_var.get().strip() else None
 
     def _on_admin_row_select(self, _event=None) -> None:
         sel = self.admin_tree.selection()
@@ -424,13 +453,9 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             return
         self.edit_id_var.set(str(item["MaCongDong"]))
         self.form_level.set(item.get("CapDo", "Lop"))
-        self._sync_parent_choices()
         parent_id = item.get("MaCongDongCha")
-        if parent_id is not None:
-            for idx, cand in enumerate(self._parent_choices):
-                if int(cand["MaCongDong"]) == int(parent_id):
-                    self.parent_cb.current(idx)
-                    break
+        self._editing_parent_id = int(parent_id) if parent_id is not None else None
+        self._sync_parent_choices(preserve_parent_id=self._editing_parent_id)
         self.form_code.set(item.get("KyHieu") or "")
         self.form_name.set(item.get("TenCongDong") or "")
         self.form_year.set("" if item.get("NamBatDau") is None else str(item["NamBatDau"]))
@@ -438,10 +463,12 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
 
     def _clear_form(self) -> None:
         self.edit_id_var.set("")
+        self._editing_parent_id = None
         self.form_code.set("")
         self.form_name.set("")
         self.form_year.set("")
         self.form_status.set("DangHoatDong")
+        self._sync_parent_choices()
 
     def _parse_year(self) -> int | None:
         raw = self.form_year.get().strip()

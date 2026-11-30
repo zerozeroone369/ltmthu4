@@ -37,6 +37,7 @@ class Module05View(ttk.Frame):
 
         self._events: queue.Queue = queue.Queue()
         self._subjects: list[dict] = []
+        self._communities: list[dict] = []
         self._questions_data: list[dict] = []
         self._current_answers: list[dict] = []
         self._selected_question: dict | None = None
@@ -44,6 +45,7 @@ class Module05View(ttk.Frame):
         self._build_ui()
         self.after(100, self._drain_events)
         self.load_subjects()
+        self.load_communities()
         self.refresh_questions()
 
     def _drain_events(self) -> None:
@@ -209,6 +211,17 @@ class Module05View(ttk.Frame):
                 self._subjects = items
                 names = ["Tất cả"] + [f"{s.get('KyHieuMonHoc', '')} - {s.get('TenMonHoc', '')}" for s in items]
                 self._post_event(self._apply_subjects, names)
+            except Exception as e:
+                self._post_event(self.status_var.set, f"Lỗi tải môn học: {e}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def load_communities(self) -> None:
+        def worker():
+            try:
+                url = self._get_server_url()
+                data = request_json(url, "GET", "/api/m02/communities/tree")
+                self._communities = data.get("items", [])
             except Exception:
                 pass
 
@@ -220,6 +233,10 @@ class Module05View(ttk.Frame):
             self.subject_cb.current(0)
 
     def refresh_questions(self) -> None:
+        if not self._subjects:
+            self.load_subjects()
+        if not self._communities:
+            self.load_communities()
         self.status_var.set("Đang tìm kiếm câu hỏi...")
         kw = self.search_entry.get().strip()
 
@@ -380,6 +397,23 @@ class Module05View(ttk.Frame):
             subj_cb.current(0)
         subj_cb.pack(fill="x", pady=2)
 
+        ttk.Label(frm, text="Cộng đồng (*):").pack(anchor="w", pady=(4, 2))
+        comm_var = tk.StringVar()
+        comm_cb = ttk.Combobox(
+            frm,
+            textvariable=comm_var,
+            state="readonly" if self._communities else "normal",
+        )
+        if self._communities:
+            comm_cb["values"] = [
+                f"{c['MaCongDong']} - [{c.get('CapDo', '')}] {c.get('TenCongDong', '')}"
+                for c in self._communities
+            ]
+            comm_cb.current(0)
+        else:
+            comm_var.set("1")
+        comm_cb.pack(fill="x", pady=2)
+
         ttk.Label(frm, text="Thẻ từ khóa (ví dụ: #Socket #Python #SQL):").pack(anchor="w", pady=(4, 2))
         tag_entry = ttk.Entry(frm, width=54)
         tag_entry.pack(fill="x", pady=2)
@@ -400,11 +434,24 @@ class Module05View(ttk.Frame):
                 messagebox.showerror("Lỗi", "Vui lòng nhập nội dung câu hỏi.")
                 return
 
+            if not self._subjects:
+                self.status_var.set("Chưa tải được danh sách môn học, vui lòng bấm Làm mới.")
+                messagebox.showerror("Lỗi", "Chưa có dữ liệu môn học từ máy chủ. Vui lòng bấm Làm mới và thử lại.")
+                return
+
             idx = subj_cb.current()
             if idx < 0 or idx >= len(self._subjects):
                 messagebox.showerror("Lỗi", "Vui lòng chọn một môn học.")
                 return
             sub_id = self._subjects[idx]["MaMonHoc"]
+
+            if self._communities and 0 <= comm_cb.current() < len(self._communities):
+                comm_id = int(self._communities[comm_cb.current()]["MaCongDong"])
+            else:
+                try:
+                    comm_id = int(comm_var.get().split("-")[0].strip() or "1")
+                except ValueError:
+                    comm_id = 1
 
             top.destroy()
             self.status_var.set("Đang gửi câu hỏi...")
@@ -416,7 +463,7 @@ class Module05View(ttk.Frame):
                         "tieu_de": title,
                         "noi_dung": content,
                         "ma_mon_hoc": sub_id,
-                        "ma_cong_dong": 1,
+                        "ma_cong_dong": comm_id,
                         "the_tu_khoa": tags,
                     }
                     request_json(url, "POST", "/api/m05/questions", token=token, payload=payload)
@@ -511,6 +558,7 @@ class Module05View(ttk.Frame):
             return
 
         ans_id = int(sel[0])
+        qid = self._selected_question["MaCauHoi"] if self._selected_question else None
 
         def worker():
             try:
@@ -518,8 +566,8 @@ class Module05View(ttk.Frame):
                 res = request_json(url, "POST", f"/api/m05/answers/{ans_id}/upvote", token=token)
                 new_votes = res.get("so_upvote", 1)
                 self._post_event(messagebox.showinfo, "Thành công", f"Đã Upvote thành công! Tổng số vote: 👍 {new_votes}")
-                if self._selected_question:
-                    self._post_event(self.load_question_detail, self._selected_question["MaCauHoi"])
+                if qid:
+                    self._post_event(self.load_question_detail, qid)
             except ApiError as ae:
                 self._post_event(messagebox.showwarning, "Không thể Upvote", str(ae))
             except Exception as e:

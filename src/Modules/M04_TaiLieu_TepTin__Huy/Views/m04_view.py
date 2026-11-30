@@ -16,7 +16,9 @@ import tkinter as tk
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 from typing import Callable
+import urllib.error
 import urllib.request
+import uuid
 
 from src.Shared.client_api import ApiError, query_path, request_json
 
@@ -174,6 +176,8 @@ class Module04View(ttk.Frame):
 
     def refresh_documents(self) -> None:
         """Lấy danh sách tài liệu theo bộ lọc."""
+        if not self._subjects:
+            self.load_subjects()
         self.status_var.set("Đang tìm kiếm tài liệu...")
         kw = self.search_entry.get().strip()
 
@@ -487,9 +491,20 @@ class Module04View(ttk.Frame):
                         method="POST",
                     )
                     with urllib.request.urlopen(req, timeout=30) as resp:
-                        res = json.loads(resp.read().decode("utf-8"))
+                        json.loads(resp.read().decode("utf-8"))
                         self._post_event(messagebox.showinfo, "Thành công", "Đã tải lên tài liệu thành công!")
                         self._post_event(self.refresh_documents)
+                except urllib.error.HTTPError as err:
+                    raw = err.read().decode("utf-8", errors="replace")
+                    msg = raw or str(err)
+                    try:
+                        parsed = json.loads(raw) if raw else {}
+                        if isinstance(parsed, dict) and parsed.get("detail"):
+                            msg = str(parsed["detail"])
+                    except json.JSONDecodeError:
+                        pass
+                    self._post_event(messagebox.showerror, "Lỗi tải lên", msg)
+                    self._post_event(self.status_var.set, f"Lỗi tải lên: {msg}")
                 except Exception as e:
                     self._post_event(messagebox.showerror, "Lỗi tải lên", str(e))
                     self._post_event(self.status_var.set, f"Lỗi tải lên: {e}")

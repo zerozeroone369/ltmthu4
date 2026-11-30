@@ -58,6 +58,11 @@ def create_question(
     if not subject:
         raise HTTPException(status_code=404, detail="Môn học không tồn tại trong hệ thống đào tạo.")
 
+    # Kiểm tra cộng đồng tồn tại (FK)
+    community = model.get_community_by_id(ma_cong_dong)
+    if not community:
+        raise HTTPException(status_code=404, detail="Cộng đồng không tồn tại hoặc đã ngừng hoạt động.")
+
     # Chuẩn hóa thẻ từ khóa (hashtags)
     tags = the_tu_khoa.strip()
     if tags and not tags.startswith("#"):
@@ -65,14 +70,17 @@ def create_question(
         words = [w.strip("# ") for w in tags.replace(",", " ").split() if w.strip("# ")]
         tags = " ".join(f"#{w}" for w in words)
 
-    return model.create_question(
-        ma_nguoi_dung=user_id,
-        ma_mon_hoc=ma_mon_hoc,
-        ma_cong_dong=ma_cong_dong,
-        tieu_de=tieu_de,
-        noi_dung=noi_dung,
-        the_tu_khoa=tags,
-    )
+    try:
+        return model.create_question(
+            ma_nguoi_dung=user_id,
+            ma_mon_hoc=ma_mon_hoc,
+            ma_cong_dong=ma_cong_dong,
+            tieu_de=tieu_de,
+            noi_dung=noi_dung,
+            the_tu_khoa=tags,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Không thể tạo câu hỏi: {exc}") from exc
 
 
 def search_questions(
@@ -105,7 +113,7 @@ def search_questions(
 def get_question_detail(question_id: int, current_user_id: int | None = None) -> dict:
     """Xem chi tiết câu hỏi và danh sách câu trả lời (xếp theo vote/đáp án đúng)."""
     question = model.get_question_by_id(question_id)
-    if not question:
+    if not question or question.get("TrangThai") != "DangMo":
         raise HTTPException(status_code=404, detail="Câu hỏi không tồn tại.")
 
     answers = model.list_answers_for_question(question_id)
@@ -138,7 +146,7 @@ def post_answer(
         raise HTTPException(status_code=400, detail="Nội dung câu trả lời không được để trống.")
 
     question = model.get_question_by_id(question_id)
-    if not question:
+    if not question or question.get("TrangThai") != "DangMo":
         raise HTTPException(status_code=404, detail="Câu hỏi không tồn tại.")
 
     answer = model.create_answer(
@@ -170,6 +178,10 @@ def upvote_answer(answer_id: int, user_id: int) -> dict:
     if not answer:
         raise HTTPException(status_code=404, detail="Câu trả lời không tồn tại.")
 
+    question = model.get_question_by_id(answer["MaCauHoi"])
+    if not question or question.get("TrangThai") != "DangMo":
+        raise HTTPException(status_code=404, detail="Câu hỏi không tồn tại.")
+
     # Kiểm tra người dùng đã vote câu này chưa (TC-16)
     if model.has_user_voted(answer_id, user_id):
         raise HTTPException(
@@ -200,7 +212,7 @@ def mark_correct_answer(
 
     question_id = answer["MaCauHoi"]
     question = model.get_question_by_id(question_id)
-    if not question:
+    if not question or question.get("TrangThai") != "DangMo":
         raise HTTPException(status_code=404, detail="Câu hỏi không tồn tại.")
 
     # Kiểm tra quyền: phải là chủ câu hỏi HOẶC Quản trị viên (TC-17)

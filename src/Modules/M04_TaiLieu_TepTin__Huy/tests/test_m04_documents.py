@@ -29,6 +29,9 @@ class FakeM04Repo:
     """Kho dữ liệu giả lập bộ nhớ cho MonHoc, TaiLieu, DanhGiaTaiLieu."""
 
     def __init__(self) -> None:
+        self.communities = {
+            1: {"MaCongDong": 1, "TenCongDong": "Đại học Kiến trúc Đà Nẵng", "CapDo": "Truong", "TrangThai": "DangHoatDong"},
+        }
         self.subjects = {
             1: {"MaMonHoc": 1, "MaTruong": 1, "KyHieuMonHoc": "LTM01", "TenMonHoc": "Lập trình mạng", "SoTinChi": 3, "TrangThai": "DangMo"},
             2: {"MaMonHoc": 2, "MaTruong": 1, "KyHieuMonHoc": "CSDL01", "TenMonHoc": "Cơ sở dữ liệu", "SoTinChi": 3, "TrangThai": "DangMo"},
@@ -79,6 +82,7 @@ def fake_repo(tmp_path, monkeypatch):
         s for s in repo.subjects.values() if not search or search.lower() in s["TenMonHoc"].lower()
     ])
     monkeypatch.setattr(m04_model, "get_subject_by_id", lambda mid: repo.subjects.get(mid))
+    monkeypatch.setattr(m04_model, "get_community_by_id", lambda cid: repo.communities.get(cid))
     monkeypatch.setattr(m04_model, "get_subject_by_code", lambda code: next((s for s in repo.subjects.values() if s["KyHieuMonHoc"] == code), None))
 
     def mock_create_subject(ma_truong, ky_hieu, ten_mon_hoc, so_tin_chi=3, trang_thai="DangMo"):
@@ -298,15 +302,31 @@ def test_search_and_filter_documents(client):
     assert "Lập trình mạng" in items[0]["TieuDe"]
 
 
+def test_upload_invalid_community_no_orphan_and_hidden_doc_blocked(client, fake_repo, tmp_path):
+    """Upload sai ma_cong_dong bị từ chối 404 không để lại tệp rác; tài liệu không CongBo bị chặn."""
+    before_files = set(tmp_path.iterdir())
+    resp = client.post(
+        "/api/m04/documents/upload",
+        data={"tieu_de": "Test bad community", "ma_mon_hoc": 1, "ma_cong_dong": 999},
+        files={"file": ("../../evil.pdf", io.BytesIO(b"%PDF-1.4 hi"), "application/pdf")},
+    )
+    assert resp.status_code == 404
+    assert set(tmp_path.iterdir()) == before_files
+
+    fake_repo.documents[1]["TrangThai"] = "BiAn"
+    assert client.get("/api/m04/documents/1").status_code == 404
+    assert client.get("/api/m04/documents/1/download").status_code == 404
+    assert client.post("/api/m04/documents/1/rate", json={"diem": 5}).status_code == 404
+
+
 def test_m04_tkinter_view_smoke():
     """Smoke test giao diện Desktop Tkinter Module04View."""
     try:
         root = tk.Tk()
-        root.withdraw()
-        view = Module04View(root, server_url="http://127.0.0.1:8000")
-        assert view is not None
-        root.update_idletasks()
-        root.destroy()
-    except Exception as e:
-        # Trong môi trường headless CI/CD nếu không có Display, kiểm tra ngoại lệ TclError
-        assert "no display name" in str(e).lower() or True
+    except tk.TclError as e:
+        pytest.skip(f"No GUI display available: {e}")
+    root.withdraw()
+    view = Module04View(root, server_url="http://127.0.0.1:8000")
+    assert view is not None
+    root.update_idletasks()
+    root.destroy()

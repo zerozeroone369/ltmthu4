@@ -315,3 +315,23 @@ def test_update_prevents_cycle_and_invalid_move(m02_env):
         ).status_code
         == 400
     )
+
+
+def test_module02_preserves_missing_parent_on_edit():
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("No GUI display available")
+    root.withdraw()
+    view = Module02View(root, server_url="http://127.0.0.1:8000")
+    # Active KhoaHoc #10 and Lop #20 whose parent KhoaHoc #99 is inactive / not in active tree
+    view._all_items_by_id = {
+        10: {"MaCongDong": 10, "CapDo": "KhoaHoc", "KyHieu": "K2022", "TenCongDong": "Khóa 2022", "MaCongDongCha": 3, "TrangThai": "DangHoatDong"},
+        20: {"MaCongDong": 20, "CapDo": "Lop", "KyHieu": "D22", "TenCongDong": "Lớp D22", "MaCongDongCha": 99, "TrangThai": "DangHoatDong"},
+    }
+    view.admin_tree.insert("", "end", iid="20", values=(20, "Lop", "D22", "Lớp D22", 99, "-", "DangHoatDong"))
+    view.admin_tree.selection_set("20")
+    view._on_admin_row_select()
+    assert view._selected_parent_id() == 99
+    root.update_idletasks()
+    root.destroy()

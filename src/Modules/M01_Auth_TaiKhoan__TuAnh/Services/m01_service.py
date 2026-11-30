@@ -211,7 +211,11 @@ def _try_send_otp_email(to_email: str, full_name: str, otp_code: str) -> bool:
     smtp_host = os.getenv("SMTP_HOST", "").strip()
     if not smtp_host:
         return False
-    smtp_port = int(os.getenv("SMTP_PORT", "587"))
+    raw_port = os.getenv("SMTP_PORT", "587").strip()
+    try:
+        smtp_port = int(raw_port) if raw_port else 587
+    except ValueError:
+        smtp_port = 587
     smtp_user = os.getenv("SMTP_USER", "").strip()
     smtp_pass = os.getenv("SMTP_PASSWORD", "").strip()
     sender = os.getenv("SMTP_FROM", smtp_user or "no-reply@mxh-sinhvien.local")
@@ -247,7 +251,7 @@ def request_forgot_otp(*, email: str) -> dict:
     sent_via_email = False
     try:
         sent_via_email = _try_send_otp_email(norm_email, user["HoTen"], otp_code)
-    except (smtplib.SMTPException, OSError):
+    except (smtplib.SMTPException, OSError, ValueError):
         sent_via_email = False
 
     resp: dict = {

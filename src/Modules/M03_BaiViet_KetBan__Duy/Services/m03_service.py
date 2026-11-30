@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import json
 
 from fastapi import HTTPException
@@ -135,20 +136,56 @@ def list_posts(
     if danh_muc:
         danh_muc = _clean_category(danh_muc)
 
-    rows = model.list_posts(
-        cong_dong_id=cong_dong_id,
-        danh_muc=danh_muc,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
     blocked = model.get_blocked_user_ids(viewer_id)
     friends = model.get_friend_user_ids(viewer_id)
-    visible = [
-        row
-        for row in rows
-        if _can_view_author_post(int(row["MaNguoiDung"]), row.get("TacGiaRiengTu"), viewer_id, blocked, friends)
-    ]
+    sig_params = inspect.signature(model.list_posts).parameters
+    if "viewer_id" in sig_params:
+        visible = model.list_posts(
+            cong_dong_id=cong_dong_id,
+            danh_muc=danh_muc,
+            search=search,
+            limit=limit,
+            offset=offset,
+            viewer_id=viewer_id,
+            blocked_ids=blocked,
+            friend_ids=friends,
+        )
+    else:
+        needed = offset + limit
+        collected: list[dict] = []
+        seen_ids: set[int] = set()
+        batch_offset = 0
+        batch_size = max(limit * 2, 50)
+        while len(collected) < needed:
+            rows = model.list_posts(
+                cong_dong_id=cong_dong_id,
+                danh_muc=danh_muc,
+                search=search,
+                limit=batch_size,
+                offset=batch_offset,
+            )
+            if not rows:
+                break
+            new_in_batch = False
+            for row in rows:
+                pid = int(row["MaBaiViet"])
+                if pid in seen_ids:
+                    continue
+                seen_ids.add(pid)
+                new_in_batch = True
+                if _can_view_author_post(
+                    int(row["MaNguoiDung"]),
+                    row.get("TacGiaRiengTu"),
+                    viewer_id,
+                    blocked,
+                    friends,
+                ):
+                    collected.append(row)
+            if not new_in_batch or len(rows) < batch_size:
+                break
+            batch_offset += len(rows)
+        visible = collected[offset : offset + limit]
+
     liked_ids = model.get_liked_post_ids(viewer_id, [int(r["MaBaiViet"]) for r in visible])
     items = [_serialize_post(row, liked=int(row["MaBaiViet"]) in liked_ids) for row in visible]
     return {"items": items, "total": len(items)}
@@ -304,7 +341,10 @@ def toggle_like(*, post_id: int, user_id: int, actor_name: str) -> dict:
             "LienKet": f"/posts/{post_id}",
         }
 
-    result = model.toggle_post_like(post_id=post_id, user_id=user_id, notification=notif)
+    try:
+        result = model.toggle_post_like(post_id=post_id, user_id=user_id, notification=notif)
+    except ValueError as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.") from exc
     if result.get("liked") and result.get("notification"):
         _push_realtime_best_effort(result["notification"])
 

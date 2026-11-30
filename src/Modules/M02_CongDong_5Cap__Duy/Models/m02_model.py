@@ -225,13 +225,17 @@ def update_community(community_id: int, fields: dict) -> dict | None:
 
     params.append(community_id)
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            f'UPDATE "CongDong" SET {", ".join(updates)} WHERE "MaCongDong" = %s RETURNING {_COMMUNITY_COLS}',
-            tuple(params),
-        )
-        row = cur.fetchone()
-        conn.commit()
-        return row
+        try:
+            cur.execute(
+                f'UPDATE "CongDong" SET {", ".join(updates)} WHERE "MaCongDong" = %s RETURNING {_COMMUNITY_COLS}',
+                tuple(params),
+            )
+            row = cur.fetchone()
+            conn.commit()
+            return row
+        except psycopg.errors.Error as exc:
+            conn.rollback()
+            raise ValueError(str(exc)) from exc
 
 
 def deactivate_community(community_id: int, cascade: bool = False) -> list[dict]:

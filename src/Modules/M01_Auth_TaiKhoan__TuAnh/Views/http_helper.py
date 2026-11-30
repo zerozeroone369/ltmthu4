@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import tkinter as tk
 import urllib.error
 import urllib.request
 
@@ -44,6 +45,9 @@ def run_async_tk(widget, fn, on_done) -> None:
             if widget.winfo_exists():
                 on_done(result)
 
-        widget.after(0, finish)
+        try:
+            widget.after(0, finish)
+        except (tk.TclError, RuntimeError):
+            pass
 
     threading.Thread(target=worker, daemon=True).start()

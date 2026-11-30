@@ -27,6 +27,9 @@ class FakeM05Repo:
     """Kho dữ liệu giả lập cho CauHoi, CauTraLoi, BinhChonCauTraLoi, ThongBao."""
 
     def __init__(self) -> None:
+        self.communities = {
+            1: {"MaCongDong": 1, "TenCongDong": "Đại học Kiến trúc", "CapDo": "Truong", "TrangThai": "DangHoatDong"},
+        }
         self.subjects = {
             1: {"MaMonHoc": 1, "TenMonHoc": "Lập trình mạng", "KyHieuMonHoc": "LTM01"},
             2: {"MaMonHoc": 2, "TenMonHoc": "Cơ sở dữ liệu", "KyHieuMonHoc": "CSDL01"},
@@ -104,6 +107,7 @@ def fake_repo(monkeypatch):
         return q
 
     monkeypatch.setattr(m05_model, "create_question", mock_create_question)
+    monkeypatch.setattr(m05_model, "get_community_by_id", lambda cid: repo.communities.get(cid))
     monkeypatch.setattr(m05_model, "get_question_by_id", lambda qid: repo.questions.get(qid))
 
     def mock_list_questions(keyword="", the_tu_khoa="", ma_mon_hoc=None, ma_cong_dong=None, da_giai_quyet=None, limit=20, offset=0):
@@ -198,7 +202,7 @@ def current_user():
         "user_id": 1,
         "email": "duy@dau.edu.vn",
         "role": "SinhVien",
-        "user_data": {"HoTen": "Nguyễn Duy"},
+        "full_name": "Nguyễn Duy",
     }
 
 
@@ -252,7 +256,7 @@ def test_tc15_ask_and_answer_with_notification(client, fake_repo, current_user):
     # 2. Đổi phiên đăng nhập sang User 2 (Hoàng Gia Huy) để trả lời
     current_user["user_id"] = 2
     current_user["email"] = "huy@dau.edu.vn"
-    current_user["user_data"] = {"HoTen": "Hoàng Gia Huy"}
+    current_user["full_name"] = "Hoàng Gia Huy"
 
     ans_data = {"noi_dung": "TCP đảm bảo độ tin cậy và thứ tự gói tin, UDP truyền nhanh không cần bắt tay."}
     resp_ans = client.post(f"/api/m05/questions/{qid}/answers", json=ans_data)
@@ -329,14 +333,40 @@ def test_search_questions_by_keyword_and_tag(client):
     assert "Socket" in items[0]["TheTuKhoa"]
 
 
+def test_invalid_community_and_hidden_question_blocked(client, fake_repo, current_user):
+    """Câu hỏi với cộng đồng không tồn tại bị từ chối 404; câu hỏi không DangMo bị chặn mọi thao tác."""
+    import inspect
+    from src.Modules.M05_HoiDap_QA__Huy.Controllers import m05_controller
+
+    assert inspect.iscoroutinefunction(m05_controller.post_answer)
+    assert inspect.iscoroutinefunction(m05_controller.mark_correct_answer)
+
+    bad_q = client.post(
+        "/api/m05/questions",
+        json={
+            "tieu_de": "Câu hỏi cộng đồng lỗi",
+            "noi_dung": "Nội dung kiểm thử cộng đồng không tồn tại",
+            "ma_mon_hoc": 1,
+            "ma_cong_dong": 999,
+        },
+    )
+    assert bad_q.status_code == 404
+
+    fake_repo.questions[1]["TrangThai"] = "BiAn"
+    assert client.get("/api/m05/questions/1").status_code == 404
+    assert client.post("/api/m05/questions/1/answers", json={"noi_dung": "Trả lời"}).status_code == 404
+    assert client.post("/api/m05/answers/1/upvote").status_code == 404
+    assert client.put("/api/m05/answers/1/correct").status_code == 404
+
+
 def test_m05_tkinter_view_smoke():
     """Smoke test giao diện Desktop Tkinter Module05View."""
     try:
         root = tk.Tk()
-        root.withdraw()
-        view = Module05View(root, server_url="http://127.0.0.1:8000")
-        assert view is not None
-        root.update_idletasks()
-        root.destroy()
-    except Exception as e:
-        assert "no display name" in str(e).lower() or True
+    except tk.TclError as e:
+        pytest.skip(f"No GUI display available: {e}")
+    root.withdraw()
+    view = Module05View(root, server_url="http://127.0.0.1:8000")
+    assert view is not None
+    root.update_idletasks()
+    root.destroy()

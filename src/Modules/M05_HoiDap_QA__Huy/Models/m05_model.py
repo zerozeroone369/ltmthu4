@@ -24,6 +24,20 @@ def get_module_health() -> dict:
 # QUẢN LÝ CÂU HỎI (CauHoi)
 # =========================================================================
 
+def get_community_by_id(ma_cong_dong: int) -> dict | None:
+    """Kiểm tra cộng đồng tồn tại và đang hoạt động."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT "MaCongDong", "TenCongDong", "CapDo", "TrangThai"
+            FROM "CongDong"
+            WHERE "MaCongDong" = %s AND "TrangThai" = 'DangHoatDong'
+            """,
+            (ma_cong_dong,),
+        )
+        return cur.fetchone()
+
+
 def create_question(
     ma_nguoi_dung: int,
     ma_mon_hoc: int,
@@ -35,20 +49,25 @@ def create_question(
 ) -> dict:
     """Tạo mới một câu hỏi học thuật theo môn học."""
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO "CauHoi" (
-                "MaNguoiDung", "MaMonHoc", "MaCongDong", "TieuDe", "NoiDung",
-                "TheTuKhoa", "DaGiaiQuyet", "TrangThai", "NgayTao"
+        try:
+            cur.execute(
+                """
+                INSERT INTO "CauHoi" (
+                    "MaNguoiDung", "MaMonHoc", "MaCongDong", "TieuDe", "NoiDung",
+                    "TheTuKhoa", "DaGiaiQuyet", "TrangThai", "NgayTao"
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, FALSE, %s, NOW())
+                RETURNING "MaCauHoi", "MaNguoiDung", "MaMonHoc", "MaCongDong", "TieuDe", "NoiDung",
+                          "TheTuKhoa", "DaGiaiQuyet", "TrangThai", "NgayTao"
+                """,
+                (ma_nguoi_dung, ma_mon_hoc, ma_cong_dong, tieu_de.strip(), noi_dung.strip(), the_tu_khoa.strip(), trang_thai),
             )
-            VALUES (%s, %s, %s, %s, %s, %s, FALSE, %s, NOW())
-            RETURNING "MaCauHoi", "MaNguoiDung", "MaMonHoc", "MaCongDong", "TieuDe", "NoiDung",
-                      "TheTuKhoa", "DaGiaiQuyet", "TrangThai", "NgayTao"
-            """,
-            (ma_nguoi_dung, ma_mon_hoc, ma_cong_dong, tieu_de.strip(), noi_dung.strip(), the_tu_khoa.strip(), trang_thai),
-        )
-        conn.commit()
-        return cur.fetchone()
+            row = cur.fetchone()
+            conn.commit()
+            return row
+        except psycopg.errors.Error as exc:
+            conn.rollback()
+            raise ValueError(str(exc)) from exc
 
 
 def get_question_by_id(ma_cau_hoi: int) -> dict | None:

@@ -55,22 +55,22 @@ def validate_file_format_and_size(filename: str, file_size: int) -> str:
 
 def save_uploaded_file(file_obj: BinaryIO, original_filename: str) -> tuple[str, str, int]:
     """Lưu tệp vào thư mục uploads/documents và trả về (ten_tep, duong_dan_tep, kich_thuoc)."""
-    ext = Path(original_filename).suffix.lower()
-    unique_name = f"{uuid.uuid4().hex[:12]}_{original_filename.replace(' ', '_')}"
+    safe_name = Path(original_filename).name.strip() or "upload.bin"
+    unique_name = f"{uuid.uuid4().hex[:12]}_{safe_name.replace(' ', '_')}"
     target_path = UPLOAD_DIR / unique_name
 
     file_obj.seek(0, os.SEEK_END)
     size = file_obj.tell()
     file_obj.seek(0)
 
-    validate_file_format_and_size(original_filename, size)
+    validate_file_format_and_size(safe_name, size)
 
     with open(target_path, "wb") as out_f:
         shutil.copyfileobj(file_obj, out_f)
 
     # Đường dẫn lưu dạng tương đối chuẩn hóa
     rel_path = str(target_path).replace("\\", "/")
-    return original_filename, rel_path, size
+    return safe_name, rel_path, size
 
 
 def upload_document(
@@ -91,18 +91,27 @@ def upload_document(
     if not subject:
         raise HTTPException(status_code=404, detail="Môn học không tồn tại trong hệ thống.")
 
+    # Kiểm tra cộng đồng tồn tại trước khi ghi tệp ra đĩa
+    community = model.get_community_by_id(ma_cong_dong)
+    if not community:
+        raise HTTPException(status_code=404, detail="Cộng đồng không tồn tại hoặc đã ngừng hoạt động.")
+
     original_name, rel_path, size = save_uploaded_file(file_obj, filename)
 
-    doc = model.create_document(
-        ma_nguoi_dung=user_id,
-        ma_mon_hoc=ma_mon_hoc,
-        ma_cong_dong=ma_cong_dong,
-        tieu_de=tieu_de,
-        mo_ta=mo_ta,
-        ten_tep=original_name,
-        duong_dan_tep=rel_path,
-        kich_thuoc_byte=size,
-    )
+    try:
+        doc = model.create_document(
+            ma_nguoi_dung=user_id,
+            ma_mon_hoc=ma_mon_hoc,
+            ma_cong_dong=ma_cong_dong,
+            tieu_de=tieu_de,
+            mo_ta=mo_ta,
+            ten_tep=original_name,
+            duong_dan_tep=rel_path,
+            kich_thuoc_byte=size,
+        )
+    except Exception:
+        Path(rel_path).unlink(missing_ok=True)
+        raise
     return doc
 
 
@@ -132,7 +141,7 @@ def search_documents(
 def get_document_detail(document_id: int, user_id: int | None = None) -> dict:
     """Lấy thông tin chi tiết tài liệu kèm trạng thái đánh giá của user hiện tại."""
     doc = model.get_document_by_id(document_id)
-    if not doc:
+    if not doc or doc.get("TrangThai") != "CongBo":
         raise HTTPException(status_code=404, detail="Không tìm thấy tài liệu yêu cầu.")
 
     ratings = model.list_document_ratings(document_id)
@@ -150,7 +159,7 @@ def get_document_detail(document_id: int, user_id: int | None = None) -> dict:
 def prepare_download(document_id: int) -> tuple[str, str, int]:
     """Kiểm tra và chuẩn bị đường dẫn tệp để tải về, đồng thời tăng lượt tải SoLuotTai."""
     doc = model.get_document_by_id(document_id)
-    if not doc:
+    if not doc or doc.get("TrangThai") != "CongBo":
         raise HTTPException(status_code=404, detail="Tài liệu không tồn tại.")
 
     file_path = Path(doc["DuongDanTep"])
@@ -177,7 +186,7 @@ def rate_document(
         raise HTTPException(status_code=400, detail="Điểm đánh giá phải trong khoảng từ 1 đến 5 sao.")
 
     doc = model.get_document_by_id(document_id)
-    if not doc:
+    if not doc or doc.get("TrangThai") != "CongBo":
         raise HTTPException(status_code=404, detail="Tài liệu không tồn tại.")
 
     # Kiểm tra trùng lặp đánh giá (TC-14: Đánh giá tài liệu hai lần -> Bị chặn theo quy tắc duy nhất)
@@ -187,7 +196,15 @@ def rate_document(
             detail="Bạn đã đánh giá tài liệu này rồi. Mỗi người dùng chỉ được đánh giá 1 lần.",
         )
 
-    rating = model.add_rating(document_id, user_id, score, comment)
+    try:
+        rating = model.add_rating(document_id, user_id, score, comment)
+    except ValueError as exc:
+        if "DUPLICATE_RATING" in str(exc):
+            raise HTTPException(
+                status_code=400,
+                detail="Bạn đã đánh giá tài liệu này rồi. Mỗi người dùng chỉ được đánh giá 1 lần.",
+            ) from exc
+        raise HTTPException(status_code=400, detail=f"Không thể lưu đánh giá: {exc}") from exc
     avg_score = model.recalculate_average_rating(document_id)
 
     return {
@@ -212,9 +229,12 @@ def create_subject(
     if existing:
         raise HTTPException(status_code=400, detail=f"Môn học có ký hiệu '{ky_hieu}' đã tồn tại.")
 
-    return model.create_subject(
-        ma_truong=ma_truong,
-        ky_hieu=ky_hieu,
-        ten_mon_hoc=ten_mon_hoc,
-        so_tin_chi=so_tin_chi,
-    )
+    try:
+        return model.create_subject(
+            ma_truong=ma_truong,
+            ky_hieu=ky_hieu,
+            ten_mon_hoc=ten_mon_hoc,
+            so_tin_chi=so_tin_chi,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Không thể tạo môn học: {exc}") from exc

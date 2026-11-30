@@ -250,7 +250,10 @@ def admin_update_community(
             )
         fields["TrangThai"] = trang_thai
 
-    updated = model.update_community(community_id, fields)
+    try:
+        updated = model.update_community(community_id, fields)
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=f"Không thể cập nhật cộng đồng: {exc}") from exc
     return {"ok": True, "message": "Đã cập nhật đơn vị cộng đồng.", "community": updated}
 
 

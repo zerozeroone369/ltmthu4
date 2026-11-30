@@ -78,6 +78,20 @@ def get_subject_by_code(ky_hieu: str) -> dict | None:
         return cur.fetchone()
 
 
+def get_community_by_id(ma_cong_dong: int) -> dict | None:
+    """Kiểm tra cộng đồng tồn tại và đang hoạt động."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT "MaCongDong", "TenCongDong", "CapDo", "TrangThai"
+            FROM "CongDong"
+            WHERE "MaCongDong" = %s AND "TrangThai" = 'DangHoatDong'
+            """,
+            (ma_cong_dong,),
+        )
+        return cur.fetchone()
+
+
 def create_subject(
     ma_truong: int,
     ky_hieu: str,
@@ -87,16 +101,21 @@ def create_subject(
 ) -> dict:
     """Tạo mới một môn học trong CSDL."""
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO "MonHoc" ("MaTruong", "KyHieuMonHoc", "TenMonHoc", "SoTinChi", "TrangThai")
-            VALUES (%s, %s, %s, %s, %s)
-            RETURNING "MaMonHoc", "MaTruong", "KyHieuMonHoc", "TenMonHoc", "SoTinChi", "TrangThai"
-            """,
-            (ma_truong, ky_hieu.strip(), ten_mon_hoc.strip(), so_tin_chi, trang_thai),
-        )
-        conn.commit()
-        return cur.fetchone()
+        try:
+            cur.execute(
+                """
+                INSERT INTO "MonHoc" ("MaTruong", "KyHieuMonHoc", "TenMonHoc", "SoTinChi", "TrangThai")
+                VALUES (%s, %s, %s, %s, %s)
+                RETURNING "MaMonHoc", "MaTruong", "KyHieuMonHoc", "TenMonHoc", "SoTinChi", "TrangThai"
+                """,
+                (ma_truong, ky_hieu.strip(), ten_mon_hoc.strip(), so_tin_chi, trang_thai),
+            )
+            row = cur.fetchone()
+            conn.commit()
+            return row
+        except psycopg.errors.Error as exc:
+            conn.rollback()
+            raise ValueError(str(exc)) from exc
 
 
 # =========================================================================
@@ -281,16 +300,24 @@ def add_rating(
 ) -> dict:
     """Thêm đánh giá mới (1–5 sao). Ràng buộc UNIQUE(MaTaiLieu, MaNguoiDung)."""
     with get_conn() as conn, conn.cursor() as cur:
-        cur.execute(
-            """
-            INSERT INTO "DanhGiaTaiLieu" ("MaTaiLieu", "MaNguoiDung", "Diem", "NhanXet", "NgayDanhGia")
-            VALUES (%s, %s, %s, %s, NOW())
-            RETURNING "MaTaiLieu", "MaNguoiDung", "Diem", "NhanXet", "NgayDanhGia"
-            """,
-            (ma_tai_lieu, ma_nguoi_dung, diem, nhan_xet.strip()),
-        )
-        conn.commit()
-        return cur.fetchone()
+        try:
+            cur.execute(
+                """
+                INSERT INTO "DanhGiaTaiLieu" ("MaTaiLieu", "MaNguoiDung", "Diem", "NhanXet", "NgayDanhGia")
+                VALUES (%s, %s, %s, %s, NOW())
+                RETURNING "MaTaiLieu", "MaNguoiDung", "Diem", "NhanXet", "NgayDanhGia"
+                """,
+                (ma_tai_lieu, ma_nguoi_dung, diem, nhan_xet.strip()),
+            )
+            row = cur.fetchone()
+            conn.commit()
+            return row
+        except psycopg.errors.UniqueViolation as exc:
+            conn.rollback()
+            raise ValueError("DUPLICATE_RATING") from exc
+        except psycopg.errors.Error as exc:
+            conn.rollback()
+            raise ValueError(str(exc)) from exc
 
 
 def recalculate_average_rating(ma_tai_lieu: int) -> float:

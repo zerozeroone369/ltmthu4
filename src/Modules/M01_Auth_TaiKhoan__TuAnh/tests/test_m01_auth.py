@@ -341,12 +341,50 @@ def test_update_profile_class_and_privacy_preferences(m01_env):
     assert user["CaiDatRiengTu"]["hienEmail"] == "BanBe"
 
 
+def test_smtp_port_empty_string_does_not_crash_forgot_otp(m01_env, monkeypatch):
+    client, _ = m01_env
+    client.post(
+        "/api/m01/auth/register",
+        json={"email": "smtp@dau.edu.vn", "password": "Password123!", "ho_ten": "SMTP User", "ma_lop": 5},
+    )
+    monkeypatch.setenv("SMTP_HOST", "localhost")
+    monkeypatch.setenv("SMTP_PORT", "")
+    res = client.post("/api/m01/auth/forgot-otp", json={"email": "smtp@dau.edu.vn"})
+    assert res.status_code == 200
+    assert res.json()["sent_via_email"] is False
+
+
 def test_module01_tkinter_view_smoke():
     try:
         root = tk.Tk()
     except tk.TclError:
         pytest.skip("No GUI display available")
     root.withdraw()
-    view = Module01View(root, server_url="http://127.0.0.1:8000")
+    root.url_var = tk.StringVar(value="https://example.onrender.com/")
+    notebook_like = tk.Frame(root)
+    logged_out_calls = []
+    view = Module01View(
+        notebook_like,
+        server_url="http://127.0.0.1:8000",
+        on_logout=lambda: logged_out_calls.append(True),
+    )
     assert len(view.notebook.tabs()) == 6
+    # Ancestor url_var lookup works when get_server_url is not passed
+    assert view.get_server_url() == "https://example.onrender.com"
+
+    # prof_cascade must not auto-select index 0 when MaLop=None / auto_select=False
+    view._set_status("Đăng nhập thành công.", False)
+    view._populate_profile({"HoTen": "Admin", "Email": "admin@dau.edu.vn", "community_chain": []})
+    view.prof_cascade._apply_items(0, [{"MaCongDong": 1, "TenCongDong": "ĐH CNTT", "KyHieu": "CNTT"}])
+    assert view.prof_cascade.get_selected_lop_id() is None
+    assert view.prof_cascade._vars[0].get() == ""
+
+    # prof_cascade on_error must not overwrite login success feedback
+    view.prof_cascade._on_error("Network timeout")
+    assert view.feedback_lbl.cget("text") == "Đăng nhập thành công."
+
+    # Explicit get_server_url callback takes precedence
+    view2 = Module01View(notebook_like, server_url="http://127.0.0.1:8000", get_server_url=lambda: "http://localhost:9000/")
+    assert view2.get_server_url() == "http://localhost:9000"
+    root.update_idletasks()
     root.destroy()

@@ -129,7 +129,7 @@ def list_post_comments(post_id: int, current_user: CurrentUser):
 
 
 @router.post("/posts/{post_id}/comments", status_code=201)
-def add_comment(post_id: int, payload: CommentCreateRequest, current_user: CurrentUser):
+async def add_comment(post_id: int, payload: CommentCreateRequest, current_user: CurrentUser):
     return service.add_comment(
         post_id=post_id,
         user_id=current_user["user_id"],
@@ -148,7 +148,7 @@ def delete_comment(post_id: int, comment_id: int, current_user: CurrentUser):
 
 
 @router.post("/posts/{post_id}/like")
-def toggle_like(post_id: int, current_user: CurrentUser):
+async def toggle_like(post_id: int, current_user: CurrentUser):
     return service.toggle_like(
         post_id=post_id,
         user_id=current_user["user_id"],
@@ -179,7 +179,7 @@ def list_friends(current_user: CurrentUser):
 
 
 @router.post("/friends/request", status_code=201)
-def send_friend_request(payload: FriendRequestCreate, current_user: CurrentUser):
+async def send_friend_request(payload: FriendRequestCreate, current_user: CurrentUser):
     return service.send_friend_request(
         sender_id=current_user["user_id"],
         sender_name=current_user.get("full_name") or current_user.get("email") or "Sinh viên",
@@ -188,7 +188,7 @@ def send_friend_request(payload: FriendRequestCreate, current_user: CurrentUser)
 
 
 @router.put("/friends/{friendship_id}/respond")
-def respond_friend_request(
+async def respond_friend_request(
     friendship_id: int,
     payload: FriendRespondRequest,
     current_user: CurrentUser,

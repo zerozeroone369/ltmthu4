@@ -237,9 +237,13 @@ class Module03View(SessionAwareViewMixin, ttk.Frame):
         return None
 
     def _clear_post_form(self) -> None:
+        self._selected_post_id = None
         self.post_edit_id.set("")
         self.post_attach_var.set("")
         self.post_text.delete("1.0", tk.END)
+        self.comments_list.delete(0, tk.END)
+        self.post_meta_lbl.config(text="Chọn một bài viết bên trên để xem bình luận.")
+        self.like_btn.config(text="Thích bài viết")
 
     def load_posts(self) -> None:
         tok = self._token()
@@ -292,6 +296,16 @@ class Module03View(SessionAwareViewMixin, ttk.Frame):
         if not post:
             return
         self.post_edit_id.set(str(pid))
+        comm_id = post.get("MaCongDong")
+        if comm_id is not None:
+            matched = False
+            for idx, comm in enumerate(self._communities):
+                if int(comm["MaCongDong"]) == int(comm_id):
+                    self.post_comm_cb.current(idx)
+                    matched = True
+                    break
+            if not matched:
+                self.post_comm_var.set("")
         self.post_cat_var.set(post.get("DanhMuc") or "HocTap")
         self.post_attach_var.set(post.get("TepDinhKem") or "")
         self.post_text.delete("1.0", tk.END)

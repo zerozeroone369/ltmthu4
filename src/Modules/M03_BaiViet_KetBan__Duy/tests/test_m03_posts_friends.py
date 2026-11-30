@@ -445,6 +445,34 @@ def test_friends_two_way_privacy_and_block_visibility(m03_env):
     assert client.get(f"/api/m03/posts/{p2}", headers=h1).status_code == 404
 
 
+def test_pagination_skips_filtered_private_posts_and_async_routes(m03_env):
+    import inspect
+    from src.Modules.M03_BaiViet_KetBan__Duy.Controllers import m03_controller
+
+    for fn in (
+        m03_controller.add_comment,
+        m03_controller.toggle_like,
+        m03_controller.send_friend_request,
+        m03_controller.respond_friend_request,
+    ):
+        assert inspect.iscoroutinefunction(fn)
+
+    client, _, tokens = m03_env
+    h1 = {"Authorization": f"Bearer {tokens[1]}"}
+    h3 = {"Authorization": f"Bearer {tokens[3]}"}
+
+    # Older public post by user 1, followed by newer private (ChiMinhToi) posts by user 3
+    pub = client.post("/api/m03/posts", headers=h1, json={"cong_dong_id": 5, "noi_dung": "Bài công khai cũ"}).json()["post"]["MaBaiViet"]
+    for i in range(3):
+        client.post("/api/m03/posts", headers=h3, json={"cong_dong_id": 5, "noi_dung": f"Riêng tư #{i}"})
+
+    page = client.get("/api/m03/posts?limit=1&offset=0", headers=h1)
+    assert page.status_code == 200
+    items = page.json()["items"]
+    assert len(items) == 1
+    assert items[0]["MaBaiViet"] == pub
+
+
 def test_module03_tkinter_view_smoke():
     try:
         root = tk.Tk()
@@ -453,5 +481,37 @@ def test_module03_tkinter_view_smoke():
     root.withdraw()
     view = Module03View(root, server_url="http://127.0.0.1:8000")
     assert len(view.notebook.tabs()) == 2
+
+    # Selecting a post syncs post_comm_cb to its MaCongDong; clearing resets selection & meta
+    view._communities = [
+        {"MaCongDong": 1, "CapDo": "Truong", "TenCongDong": "Trường"},
+        {"MaCongDong": 5, "CapDo": "Lop", "TenCongDong": "Lớp D22"},
+    ]
+    view.post_comm_cb["values"] = ["#1 [Truong] Trường", "#5 [Lop] Lớp D22"]
+    view.post_comm_cb.current(0)
+    view._posts_by_id = {
+        42: {
+            "MaBaiViet": 42,
+            "MaCongDong": 5,
+            "DanhMuc": "ChiaSe",
+            "NoiDung": "Hello",
+            "TepDinhKem": "",
+            "TenTacGia": "Duy",
+            "SoLuotThich": 2,
+            "SoBinhLuan": 1,
+            "liked_by_me": True,
+        }
+    }
+    view.posts_tree.insert("", "end", iid="42", values=(42, "Duy", "Lớp D22", "ChiaSe", 2, 1, "Hello"))
+    view.posts_tree.selection_set("42")
+    view._on_select_post()
+    assert view._selected_community_id() == 5
+
+    view.comments_list.insert(tk.END, "cmt")
+    view._clear_post_form()
+    assert view._selected_post_id is None
+    assert view.comments_list.size() == 0
+    assert "Chọn một bài viết" in view.post_meta_lbl.cget("text")
+
     root.update_idletasks()
     root.destroy()

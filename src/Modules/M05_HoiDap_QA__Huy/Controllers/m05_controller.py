@@ -108,7 +108,7 @@ def get_question_detail(
 # =========================================================================
 
 @router.post("/questions/{question_id}/answers", status_code=201)
-def post_answer(
+async def post_answer(
     question_id: int,
     payload: AnswerCreateRequest,
     current_user: CurrentUser,
@@ -117,7 +117,7 @@ def post_answer(
     Gửi câu trả lời cho câu hỏi (TC-15).
     Hệ thống tự động phát thông báo tới tác giả câu hỏi.
     """
-    user_name = current_user.get("user_data", {}).get("HoTen") or current_user.get("email", "Sinh viên")
+    user_name = current_user.get("full_name") or current_user.get("email", "Sinh viên")
     answer = service.post_answer(
         question_id=question_id,
         user_id=current_user["user_id"],
@@ -141,13 +141,13 @@ def upvote_answer(answer_id: int, current_user: CurrentUser):
 
 
 @router.put("/answers/{answer_id}/correct")
-def mark_correct_answer(answer_id: int, current_user: CurrentUser):
+async def mark_correct_answer(answer_id: int, current_user: CurrentUser):
     """
     Chốt đáp án đúng cho câu hỏi (TC-17).
     Chỉ tác giả câu hỏi hoặc Quản trị viên mới có quyền thực hiện.
     """
     role = current_user.get("role", "SinhVien")
-    user_name = current_user.get("user_data", {}).get("HoTen") or current_user.get("email", "Tác giả")
+    user_name = current_user.get("full_name") or current_user.get("email", "Tác giả")
     result = service.mark_correct_answer(
         answer_id=answer_id,
         user_id=current_user["user_id"],
