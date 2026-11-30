@@ -4,6 +4,7 @@ from __future__ import annotations
 import asyncio
 
 from fastapi import HTTPException
+from fastapi.concurrency import run_in_threadpool
 
 from src.Shared.middlewares.realtime_helper import manager
 
@@ -80,7 +81,15 @@ def set_user_lock_status(*, admin_id: int, target_user_id: int, trang_thai: str)
     if trang_thai == "BiKhoa" and target_user_id == admin_id:
         raise HTTPException(status_code=400, detail="Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.")
 
-    updated = model.update_user_lock_status(target_user_id, trang_thai)
+    try:
+        updated = model.update_user_lock_status(target_user_id, trang_thai)
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Không thể khóa Quản trị viên cuối cùng đang hoạt động trong hệ thống.",
+        ) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
     action_label = "khóa" if trang_thai == "BiKhoa" else "mở khóa"
     return {
         "ok": True,
@@ -108,7 +117,15 @@ def change_user_role(*, admin_id: int, target_user_id: int, vai_tro: str) -> dic
             detail="Không thể thu hồi quyền của Quản trị viên cuối cùng đang hoạt động.",
         )
 
-    updated = model.update_user_role(target_user_id, vai_tro)
+    try:
+        updated = model.update_user_role(target_user_id, vai_tro)
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Không thể thu hồi quyền của Quản trị viên cuối cùng đang hoạt động.",
+        ) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
     return {
         "ok": True,
         "message": f"Đã cập nhật vai trò của {updated['HoTen']} thành {vai_tro}.",
@@ -167,13 +184,13 @@ def list_admin_reports(
     return {"ok": True, **data}
 
 
-def moderate_report(
+def _moderate_report_db(
     *,
     admin_id: int,
     report_id: int,
     quyet_dinh: str,
     ghi_chu_xu_ly: str | None = None,
-) -> dict:
+) -> tuple[dict, list[dict]]:
     if quyet_dinh not in _VALID_DECISIONS:
         raise HTTPException(
             status_code=400,
@@ -252,19 +269,69 @@ def moderate_report(
             }
         )
 
-    updated_report = model.resolve_report_transaction(
-        report_id=report_id,
+    try:
+        updated_report = model.resolve_report_transaction(
+            report_id=report_id,
+            admin_id=admin_id,
+            quyet_dinh=quyet_dinh,
+            ghi_chu_xu_ly=note,
+            report_status=report_status,
+            content_status=content_status,
+            lock_owner_id=lock_owner_id,
+            notifications=notifications,
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail="Không tìm thấy đơn báo cáo hoặc tài khoản liên quan.") from exc
+    except ValueError as exc:
+        if str(exc) == "REPORT_ALREADY_RESOLVED":
+            raise HTTPException(status_code=409, detail="Đơn báo cáo này đã được xử lý trước đó.") from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PermissionError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail="Không thể khóa Quản trị viên cuối cùng đang hoạt động trong hệ thống.",
+        ) from exc
+
+    return (
+        {
+            "ok": True,
+            "message": f"Đã xử lý báo cáo #{report_id} với quyết định '{quyet_dinh}'.",
+            "report": updated_report,
+        },
+        notifications,
+    )
+
+
+def moderate_report(
+    *,
+    admin_id: int,
+    report_id: int,
+    quyet_dinh: str,
+    ghi_chu_xu_ly: str | None = None,
+) -> dict:
+    result, notifications = _moderate_report_db(
         admin_id=admin_id,
+        report_id=report_id,
         quyet_dinh=quyet_dinh,
-        ghi_chu_xu_ly=note,
-        report_status=report_status,
-        content_status=content_status,
-        lock_owner_id=lock_owner_id,
-        notifications=notifications,
+        ghi_chu_xu_ly=ghi_chu_xu_ly,
     )
     _push_realtime_best_effort(notifications)
-    return {
-        "ok": True,
-        "message": f"Đã xử lý báo cáo #{report_id} với quyết định '{quyet_dinh}'.",
-        "report": updated_report,
-    }
+    return result
+
+
+async def moderate_report_async(
+    *,
+    admin_id: int,
+    report_id: int,
+    quyet_dinh: str,
+    ghi_chu_xu_ly: str | None = None,
+) -> dict:
+    result, notifications = await run_in_threadpool(
+        _moderate_report_db,
+        admin_id=admin_id,
+        report_id=report_id,
+        quyet_dinh=quyet_dinh,
+        ghi_chu_xu_ly=ghi_chu_xu_ly,
+    )
+    _push_realtime_best_effort(notifications)
+    return result

@@ -5,6 +5,7 @@ from datetime import datetime
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Depends, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from src.Shared.middlewares.auth_middleware import require_admin, verify_token
@@ -112,12 +113,13 @@ def admin_list_campus_news(
 
 
 @router.post("/admin/campus", status_code=201)
-def admin_create_campus_news(
+async def admin_create_campus_news(
     payload: CampusCreateRequest,
     current_user: CurrentUser,
     background_tasks: BackgroundTasks,
 ):
-    return service.create_campus_news(
+    return await run_in_threadpool(
+        service.create_campus_news,
         actor=current_user,
         ma_cong_dong=payload.ma_cong_dong,
         danh_muc=payload.danh_muc,

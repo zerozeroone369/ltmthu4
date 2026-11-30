@@ -1,6 +1,7 @@
 """Shared Tkinter UI helpers (session discovery, quick auth bar, HTTP client) for M06 & M07."""
 from __future__ import annotations
 
+import http.client
 import threading
 import tkinter as tk
 import urllib.error
@@ -15,7 +16,7 @@ def run_async_tk(widget: tk.Misc, fn, on_done) -> None:
     def worker():
         try:
             result = fn()
-        except (urllib.error.URLError, OSError, ValueError) as exc:
+        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
             result = (0, {"detail": f"Lỗi kết nối Server: {exc}"})
 
         def finish():

@@ -4,6 +4,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPException, Query
+from fastapi.concurrency import run_in_threadpool
 from pydantic import BaseModel, Field
 
 from src.Shared.middlewares.auth_middleware import decode_and_validate_token, verify_token
@@ -124,13 +125,14 @@ def get_group_detail(group_id: int, current_user: OptionalUser):
 
 
 @router.post("/groups/{group_id}/join", status_code=201)
-def join_group(
+async def join_group(
     group_id: int,
     current_user: CurrentUser,
     background_tasks: BackgroundTasks,
     payload: JoinGroupRequest = Body(default_factory=JoinGroupRequest),
 ):
-    return service.request_to_join_group(
+    return await run_in_threadpool(
+        service.request_to_join_group,
         group_id=group_id,
         user_id=current_user["user_id"],
         loi_nhan=payload.loi_nhan,
@@ -139,7 +141,7 @@ def join_group(
 
 
 @router.put("/groups/{group_id}/requests/{uid}")
-def review_join_request(
+async def review_join_request(
     group_id: int,
     uid: int,
     payload: ReviewJoinRequest,
@@ -151,7 +153,8 @@ def review_join_request(
         raw_decision = "DaThamGia" if payload.approve else "TuChoi"
     if not raw_decision:
         raw_decision = ""
-    return service.review_join_request(
+    return await run_in_threadpool(
+        service.review_join_request,
         group_id=group_id,
         leader_id=current_user["user_id"],
         target_user_id=uid,
@@ -174,13 +177,14 @@ def update_capacity(
 
 
 @router.post("/groups/{group_id}/transfer-leave")
-def transfer_and_leave(
+async def transfer_and_leave(
     group_id: int,
     current_user: CurrentUser,
     background_tasks: BackgroundTasks,
     payload: TransferLeaveRequest = Body(default_factory=TransferLeaveRequest),
 ):
-    return service.transfer_and_leave_group(
+    return await run_in_threadpool(
+        service.transfer_and_leave_group,
         group_id=group_id,
         user_id=current_user["user_id"],
         new_leader_id=payload.new_leader_id,

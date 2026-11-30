@@ -31,8 +31,12 @@ class Module09View(ttk.Frame):
         self._events: queue.Queue = queue.Queue()
         self._outgoing: queue.Queue = queue.Queue()
         self._stop = threading.Event()
+        self._ws_lock = threading.Lock()
         self._ws_thread: threading.Thread | None = None
         self._ws_connected = False
+        self._ws_session_key: tuple[str, str] | None = None
+        self._ws_target_url: str = ""
+        self._ws_target_token: str = ""
         self._build_ui()
         self.after(100, self._drain_events)
 
@@ -143,33 +147,77 @@ class Module09View(ttk.Frame):
             raise ValueError("Server URL phải bắt đầu bằng http:// hoặc https://.")
         return f"{base}/ws"
 
-    def connect_websocket(self) -> None:
-        token = self.token_provider().strip()
+    def _sync_ws_targets(self) -> tuple[str, str]:
         server_url = self.server_url_provider().strip()
+        token = self.token_provider().strip()
+        with self._ws_lock:
+            self._ws_target_url = server_url
+            self._ws_target_token = token
+        return server_url, token
+
+    def close_websocket(self) -> None:
+        self._stop.set()
+        self._ws_connected = False
+        self._ws_session_key = None
+        thread = self._ws_thread
+        self._ws_thread = None
+        if thread is not None and thread.is_alive() and thread is not threading.current_thread():
+            thread.join(timeout=0.6)
+
+    def on_session_changed(self) -> None:
+        """Restart WebSocket if credentials changed, or close it on logout."""
+        server_url, token = self._sync_ws_targets()
         if not token or not server_url:
+            self.close_websocket()
+            self.notifications_tree.delete(*self.notifications_tree.get_children())
+            self.status_var.set("WebSocket chưa kết nối.")
+            return
+        if self._ws_thread is not None and self._ws_thread.is_alive():
+            if self._ws_session_key != (server_url, token):
+                self.close_websocket()
+                self.connect_websocket()
+        else:
+            self.connect_websocket()
+        self.load_notifications()
+
+    def connect_websocket(self) -> None:
+        server_url, token = self._sync_ws_targets()
+        if not token or not server_url:
+            self.close_websocket()
             self.status_var.set("Nhập Server URL và Access token trước khi kết nối.")
             return
         if self._ws_thread is not None and self._ws_thread.is_alive():
-            self.status_var.set("WebSocket đang kết nối hoặc tự thử kết nối lại.")
-            return
+            if self._ws_session_key == (server_url, token):
+                self.status_var.set("WebSocket đang kết nối hoặc tự thử kết nối lại.")
+                return
+            self.close_websocket()
         self._stop = threading.Event()
+        self._ws_session_key = (server_url, token)
         self._ws_thread = threading.Thread(
             target=self._websocket_worker,
-            args=(server_url, token, self._stop),
+            args=(self._stop,),
             name="m09-websocket",
             daemon=True,
         )
         self._ws_thread.start()
         self.status_var.set("Đang kết nối WebSocket…")
 
-    def _websocket_worker(self, server_url: str, token: str, stop: threading.Event) -> None:
-        try:
-            url = self._ws_url(server_url)
-        except ValueError as exc:
-            self._events.put(("status", str(exc)))
-            return
-        headers = {"Authorization": f"Bearer {token}"}
+    def _websocket_worker(self, stop: threading.Event) -> None:
         while not stop.is_set():
+            with self._ws_lock:
+                server_url = self._ws_target_url
+                token = self._ws_target_token
+            if not server_url or not token:
+                if not stop.is_set():
+                    self._events.put(("socket_state", False, "WebSocket chưa có Server URL hoặc token."))
+                return
+            try:
+                url = self._ws_url(server_url)
+            except ValueError as exc:
+                if not stop.is_set():
+                    self._events.put(("status", str(exc)))
+                return
+            headers = {"Authorization": f"Bearer {token}"}
             try:
                 with connect(
                     url,
@@ -178,7 +226,8 @@ class Module09View(ttk.Frame):
                     close_timeout=3,
                     ping_interval=20,
                 ) as websocket:
-                    self._events.put(("socket_state", True, "WebSocket đã kết nối."))
+                    if not stop.is_set():
+                        self._events.put(("socket_state", True, "WebSocket đã kết nối."))
                     while not stop.is_set():
                         while True:
                             try:
@@ -193,9 +242,11 @@ class Module09View(ttk.Frame):
                         try:
                             event = json.loads(raw)
                         except (TypeError, UnicodeDecodeError, json.JSONDecodeError):
-                            self._events.put(("status", "Bỏ qua event WebSocket có JSON không hợp lệ."))
+                            if not stop.is_set():
+                                self._events.put(("status", "Bỏ qua event WebSocket có JSON không hợp lệ."))
                             continue
-                        self._events.put(("ws_event", event))
+                        if not stop.is_set():
+                            self._events.put(("ws_event", event))
             except InvalidStatus as exc:
                 status_code = getattr(getattr(exc, "response", None), "status_code", None)
                 message = (
@@ -203,18 +254,21 @@ class Module09View(ttk.Frame):
                     if status_code in {401, 403}
                     else f"Server từ chối kết nối WebSocket: {exc}"
                 )
-                self._events.put(("socket_state", False, message))
+                if not stop.is_set():
+                    self._events.put(("socket_state", False, message))
                 if status_code in {401, 403}:
                     stop.set()
                     return
-                if not stop.wait(3):
+                if not stop.wait(3) and not stop.is_set():
                     self._events.put(("status", "Đang thử kết nối lại WebSocket…"))
             except (OSError, TimeoutError, ValueError, WebSocketException) as exc:
-                self._events.put(("socket_state", False, f"WebSocket mất kết nối: {exc}"))
-                if not stop.wait(3):
+                if not stop.is_set():
+                    self._events.put(("socket_state", False, f"WebSocket mất kết nối: {exc}"))
+                if not stop.wait(3) and not stop.is_set():
                     self._events.put(("status", "Đang thử kết nối lại WebSocket…"))
 
     def _drain_events(self) -> None:
+        self._sync_ws_targets()
         while True:
             try:
                 event = self._events.get_nowait()
@@ -307,25 +361,38 @@ class Module09View(ttk.Frame):
             return
         event_type = event.get("event")
         payload = event.get("payload", {})
-        if event_type == "ack" and isinstance(payload, dict) and isinstance(payload.get("message"), dict):
-            self.chat_text.configure(state="normal")
-            self._append_message(payload["message"])
-            self.chat_text.configure(state="disabled")
-            self.message_var.set("")
-            self.status_var.set("Tin nhắn đã được lưu.")
+        if event_type == "ack" and isinstance(payload, dict):
+            message = (
+                payload.get("message")
+                if isinstance(payload.get("message"), dict)
+                else (payload if payload.get("MaTinNhan") or payload.get("NoiDung") else None)
+            )
+            if message is not None:
+                self.chat_text.configure(state="normal")
+                self._append_message(message)
+                self.chat_text.configure(state="disabled")
+                self.message_var.set("")
+                self.status_var.set("Tin nhắn đã được lưu.")
         elif event_type == "chat_message" and isinstance(payload, dict):
             self.chat_text.configure(state="normal")
             self._append_message(payload)
             self.chat_text.configure(state="disabled")
             self.status_var.set("Có tin nhắn mới.")
-        elif event_type == "notification" and isinstance(payload, dict):
-            self.status_var.set(f"Thông báo mới: {payload.get('NoiDung', '')}")
+        elif event_type in {"notification", "campus_post", "join_request"} and isinstance(payload, dict):
+            content = payload.get("NoiDung") or payload.get("content") or ""
+            label_prefix = {
+                "campus_post": "Tin Campus mới",
+                "join_request": "Yêu cầu vào nhóm mới",
+            }.get(event_type, "Thông báo mới")
+            self.status_var.set(f"{label_prefix}: {content}" if content else label_prefix)
             self.load_notifications()
         elif event_type == "error" and isinstance(payload, dict):
             self.status_var.set(str(payload.get("detail", "WebSocket request thất bại.")))
         elif event_type == "connected":
+            self._ws_connected = True
             self.status_var.set("WebSocket đã xác thực.")
-        self._ws_connected = event_type not in {"error", "disconnected"}
+        elif event_type == "disconnected":
+            self._ws_connected = False
 
     def load_notifications(self) -> None:
         self._request_async(
@@ -372,5 +439,5 @@ class Module09View(ttk.Frame):
         )
 
     def destroy(self) -> None:
-        self._stop.set()
+        self.close_websocket()
         super().destroy()

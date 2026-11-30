@@ -8,7 +8,8 @@ from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
 from src.Modules.M08_BangTin_RiengTu__Thai.Controllers import m08_controller
-from src.Modules.M08_BangTin_RiengTu__Thai.Views.m08_view import Module08View
+from src.Modules.M08_BangTin_RiengTu__Thai.Models import m08_model
+from src.Modules.M08_BangTin_RiengTu__Thai.Views.m08_view import PRIVACY_LABELS, Module08View
 from src.Shared.middlewares.auth_middleware import create_access_token
 
 
@@ -87,13 +88,70 @@ def test_m08_feed_and_privacy_and_block(m08_client, monkeypatch):
     assert res_unblk.json()["status"] == "DaGoChan"
 
 
+def test_m08_get_feed_handles_null_malop_fallback(monkeypatch):
+    captured_sql: list[str] = []
+
+    class _FakeCur:
+        def execute(self, sql, _params=None):
+            captured_sql.append(sql)
+
+        def fetchall(self):
+            return [{"item_type": "TinTruong", "item_id": 1}]
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(m08_model, "get_conn", lambda: _FakeConn())
+    rows = m08_model.get_feed(1, None, 20, 0)
+    assert len(rows) == 1
+    sql = captured_sql[0]
+    assert 'LEFT JOIN "CongDong"' in sql
+    assert 'cls."MaCongDong" IS NULL' in sql
+    assert 'LEFT JOIN community_scope scope ON scope."MaCongDong" = p."MaCongDong"' in sql
+    assert 'p."MaNguoiDung" = viewer."MaNguoiDung"' in sql
+
+
 def test_m08_tkinter_view_smoke():
     try:
         root = tk.Tk()
     except tk.TclError:
         pytest.skip("No GUI display available")
     root.withdraw()
-    view = Module08View(root, server_url="http://127.0.0.1:8000")
+    token_box = {"tok": ""}
+    view = Module08View(
+        root,
+        server_url="http://127.0.0.1:8000",
+        token_provider=lambda: token_box["tok"],
+    )
     assert view is not None
+    assert "ThongBao" in tuple(view.category_box["values"])
+    assert view.privacy_vars["hienSdt"].get() == PRIVACY_LABELS["BanBe"]
+    assert view.privacy_vars["hienEmail"].get() == PRIVACY_LABELS["CongDong"]
+
+    sent_payloads = []
+    view._request_async = lambda method, path, payload, cb: sent_payloads.append((method, path, payload))
+    view.privacy_vars["hienSdt"].set(PRIVACY_LABELS["ChiMinhToi"])
+    view.save_privacy()
+    assert sent_payloads[-1] == (
+        "PUT",
+        "/api/m08/privacy",
+        {"hienSdt": "ChiMinhToi", "hienEmail": "CongDong", "hienBaiViet": "CongDong"},
+    )
+
+    view.on_session_changed()
+    assert "Access token" in view.status_var.get()
     root.update_idletasks()
     root.destroy()

@@ -131,12 +131,12 @@ def admin_list_reports(
 
 
 @router.put("/admin/reports/{report_id}")
-def admin_moderate_report(
+async def admin_moderate_report(
     report_id: int,
     payload: ModerateReportRequest,
     admin: AdminUser,
 ):
-    return service.moderate_report(
+    return await service.moderate_report_async(
         admin_id=admin["user_id"],
         report_id=report_id,
         quyet_dinh=payload.quyet_dinh,

@@ -540,8 +540,27 @@ class TestM06StudyGroups(unittest.TestCase):
             view.requests_tree.selection_set("99")
             self.assertEqual(view.requests_tree.selection(), ("99",))
 
+            view._subjects = [{"MaMonHoc": 1, "KyHieuMonHoc": "LTM01", "TenMonHoc": "Lập trình mạng"}]
+            view._communities = [{"MaCongDong": 1, "TenCongDong": "Đại học CNTT", "CapDo": "Truong"}]
             dlg = view.open_create_group_dialog()
             self.assertTrue(dlg.winfo_exists())
+            view.new_name_var.set("Nhóm test")
+            if view.create_subject_cb is not None and view.create_subject_cb["values"]:
+                view.create_subject_cb.current(0)
+            if view.create_comm_cb is not None and view.create_comm_cb["values"]:
+                view.create_comm_cb.current(0)
+            view.new_max_var.set("")  # type: ignore[arg-type]
+            view.auth_token = self.tok_u1
+            with patch("src.Modules.M06_NhomHoc__Bao.Views.m06_view.messagebox.showwarning"):
+                view.create_group()
+            self.assertIn("số nguyên", view.status_lbl.cget("text").lower())
+
+            view._selected_leader_group_id = 10
+            view.edit_cap_var.set("")  # type: ignore[arg-type]
+            with patch("src.Modules.M06_NhomHoc__Bao.Views.m06_view.messagebox.showwarning"):
+                view.update_capacity()
+            self.assertIn("số nguyên", view.status_lbl.cget("text").lower())
+
             view._close_create_dialog()
             view.show_section("list")
         finally:
@@ -554,6 +573,44 @@ class TestM06StudyGroups(unittest.TestCase):
             root.destroy()
             del root
             gc.collect()
+
+    def test_hidden_and_deleted_group_detail_excluded(self) -> None:
+        class _FakeCur:
+            def __init__(self, row):
+                self._row = row
+
+            def execute(self, *_args, **_kwargs):
+                return None
+
+            def fetchone(self):
+                return self._row
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        class _FakeConn:
+            def __init__(self, row):
+                self._row = row
+
+            def cursor(self):
+                return _FakeCur(self._row)
+
+            def __enter__(self):
+                return self
+
+            def __exit__(self, *_args):
+                return False
+
+        for hidden_status in ("BiAn", "DaXoa"):
+            with patch.object(
+                m06_model,
+                "get_conn",
+                return_value=_FakeConn({"MaNhomHoc": 77, "MaTruongNhom": 1, "TrangThai": hidden_status}),
+            ):
+                self.assertIsNone(m06_model.get_group_detail(77, viewer_id=1))
 
 
 if __name__ == "__main__":

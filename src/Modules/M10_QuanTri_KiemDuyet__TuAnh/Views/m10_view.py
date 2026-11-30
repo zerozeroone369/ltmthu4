@@ -31,6 +31,8 @@ class Module10View(ttk.Frame):
         self._get_server_url_cb = get_server_url
         self._users_by_id: dict[int, dict] = {}
         self._reports_by_id: dict[int, dict] = {}
+        self._m02_view: Module02View | None = None
+        self._m07_view: Module07View | None = None
 
         self._build_header()
         self._build_notebook()
@@ -55,6 +57,28 @@ class Module10View(ttk.Frame):
         if self._token():
             self.load_users()
             self.load_reports()
+
+    def on_session_changed(self) -> None:
+        """Refresh admin dashboard and embedded M02/M07 views when auth session changes."""
+        if self._token():
+            self.load_users()
+            self.load_reports()
+        else:
+            for iid in self.users_tree.get_children():
+                self.users_tree.delete(iid)
+            self._users_by_id.clear()
+            for iid in self.reports_tree.get_children():
+                self.reports_tree.delete(iid)
+            self._reports_by_id.clear()
+            self.user_stats_lbl.config(text="Thống kê: --")
+            self.report_stats_lbl.config(text="Thống kê đơn báo cáo: --")
+            self.report_detail_lbl.config(text="Chọn một đơn báo cáo phía trên để xem chi tiết.")
+            self.r_note.set("")
+            self._set_status("Sẵn sàng quản trị khi đăng nhập bằng tài khoản QuanTriVien.", False)
+
+        for embedded in (self._m02_view, self._m07_view):
+            if embedded is not None and hasattr(embedded, "on_session_changed"):
+                embedded.on_session_changed()
 
     def _build_header(self) -> None:
         top = ttk.Frame(self)
@@ -221,14 +245,24 @@ class Module10View(ttk.Frame):
 
     def _embed_m02_m07(self) -> None:
         try:
-            m02 = Module02View(self.m02_tab, server_url=self._server_url())
-            m02.pack(fill="both", expand=True)
+            self._m02_view = Module02View(
+                self.m02_tab,
+                server_url=self._server_url(),
+                get_token=self._token,
+                get_server_url=self._server_url,
+            )
+            self._m02_view.pack(fill="both", expand=True)
         except (tk.TclError, RuntimeError) as exc:
             ttk.Label(self.m02_tab, text=f"Không thể nhúng Module02View: {exc}", foreground="#dc2626").pack(anchor="w")
 
         try:
-            m07 = Module07View(self.m07_tab, server_url=self._server_url())
-            m07.pack(fill="both", expand=True)
+            self._m07_view = Module07View(
+                self.m07_tab,
+                server_url=self._server_url(),
+                get_token=self._token,
+                get_server_url=self._server_url,
+            )
+            self._m07_view.pack(fill="both", expand=True)
         except (tk.TclError, RuntimeError) as exc:
             ttk.Label(self.m07_tab, text=f"Không thể nhúng Module07View: {exc}", foreground="#dc2626").pack(anchor="w")
 
@@ -393,8 +427,7 @@ class Module10View(ttk.Frame):
             f"Admin xử lý: {rep.get('TenAdminXuLy') or '(Chưa xử lý)'}"
         )
         self.report_detail_lbl.config(text=detail)
-        if rep.get("GhiChuXuLy"):
-            self.r_note.set(rep["GhiChuXuLy"])
+        self.r_note.set(rep.get("GhiChuXuLy") or "")
 
     def _moderate_selected_report(self, quyet_dinh: str) -> None:
         sel = self.reports_tree.selection()

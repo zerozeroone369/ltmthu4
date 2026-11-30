@@ -14,6 +14,7 @@ PRIVACY_LABELS = {
     "BanBe": "Bạn bè",
     "CongDong": "Cộng đồng cùng cấp đào tạo",
 }
+PRIVACY_CODE_BY_LABEL = {label: code for code, label in PRIVACY_LABELS.items()}
 
 
 class Module08View(ttk.Frame):
@@ -66,7 +67,17 @@ class Module08View(ttk.Frame):
         self.category_box = ttk.Combobox(
             controls,
             textvariable=self.category_var,
-            values=("Tất cả", "HocTap", "TaiLieu", "CauHoi", "SuKien", "HocBong", "ThucTap", "CLB"),
+            values=(
+                "Tất cả",
+                "HocTap",
+                "TaiLieu",
+                "CauHoi",
+                "SuKien",
+                "HocBong",
+                "ThucTap",
+                "CLB",
+                "ThongBao",
+            ),
             state="readonly",
             width=18,
         )
@@ -85,9 +96,9 @@ class Module08View(ttk.Frame):
         settings_frame = ttk.LabelFrame(self.privacy_tab, text="Ai được xem thông tin của bạn", padding=10)
         settings_frame.pack(fill="x", anchor="n")
         self.privacy_vars = {
-            "hienSdt": tk.StringVar(value="BanBe"),
-            "hienEmail": tk.StringVar(value="CongDong"),
-            "hienBaiViet": tk.StringVar(value="CongDong"),
+            "hienSdt": tk.StringVar(value=PRIVACY_LABELS["BanBe"]),
+            "hienEmail": tk.StringVar(value=PRIVACY_LABELS["CongDong"]),
+            "hienBaiViet": tk.StringVar(value=PRIVACY_LABELS["CongDong"]),
         }
         fields = (
             ("Số điện thoại", "hienSdt"),
@@ -99,7 +110,7 @@ class Module08View(ttk.Frame):
             ttk.Combobox(
                 settings_frame,
                 textvariable=self.privacy_vars[key],
-                values=tuple(PRIVACY_LABELS),
+                values=tuple(PRIVACY_LABELS.values()),
                 state="readonly",
                 width=30,
             ).grid(row=row, column=1, sticky="ew", pady=4)
@@ -210,19 +221,37 @@ class Module08View(ttk.Frame):
     def load_privacy(self) -> None:
         self._request_async("GET", "/api/m08/privacy", None, self._show_privacy)
 
+    def on_session_changed(self) -> None:
+        """Reload feed, privacy settings, and block list when auth session changes."""
+        if self.token_provider().strip():
+            self.load_privacy()
+            self.refresh_feed()
+            self.load_blocks()
+        else:
+            self.feed_text.configure(state="normal")
+            self.feed_text.delete("1.0", "end")
+            self.feed_text.configure(state="disabled")
+            self.blocks_tree.delete(*self.blocks_tree.get_children())
+            self.status_var.set("Nhập Access token để kết nối API.")
+
     def _show_privacy(self, response: dict) -> None:
         settings = response.get("settings", {})
         if not isinstance(settings, dict):
             self.status_var.set("Cài đặt quyền riêng tư từ Server không hợp lệ.")
             return
         for key, variable in self.privacy_vars.items():
-            value = settings.get(key, variable.get())
+            value = settings.get(key)
             if value in PRIVACY_LABELS:
+                variable.set(PRIVACY_LABELS[value])
+            elif value in PRIVACY_CODE_BY_LABEL:
                 variable.set(value)
         self.status_var.set("Đã tải cài đặt quyền riêng tư.")
 
     def save_privacy(self) -> None:
-        payload = {key: variable.get() for key, variable in self.privacy_vars.items()}
+        payload = {
+            key: PRIVACY_CODE_BY_LABEL.get(variable.get(), variable.get())
+            for key, variable in self.privacy_vars.items()
+        }
         self._request_async("PUT", "/api/m08/privacy", payload, self._show_privacy)
 
     def load_blocks(self) -> None:

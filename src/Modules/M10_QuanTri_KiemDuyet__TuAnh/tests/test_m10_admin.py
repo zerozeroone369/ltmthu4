@@ -10,6 +10,7 @@ from fastapi.testclient import TestClient
 
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Controllers.m10_controller import router
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Models import m10_model
+from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Services import m10_service
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
 from src.Shared.middlewares import auth_middleware
 
@@ -290,12 +291,115 @@ def test_report_submission_and_moderation_decisions(m10_env):
     assert blocked.status_code == 400
 
 
+def test_report_moderation_triggers_realtime_push_on_event_loop(m10_env, monkeypatch):
+    client, _, admin_tok, _ = m10_env
+    pushed: list[tuple[str, str, dict]] = []
+
+    async def fake_send_notification(user_id: str, event_type: str, payload: dict):
+        pushed.append((user_id, event_type, payload))
+
+    monkeypatch.setattr(m10_service.manager, "send_notification", fake_send_notification)
+    res = client.put(
+        "/api/m10/admin/reports/100",
+        headers={"Authorization": f"Bearer {admin_tok}"},
+        json={"quyet_dinh": "BacBo"},
+    )
+    assert res.status_code == 200
+    assert len(pushed) == 1
+    assert pushed[0][0] == "3"
+    assert pushed[0][1] == "notification"
+
+
+def test_resolve_report_transaction_enforces_pending_status_after_for_update(monkeypatch):
+    class _FakeCur:
+        def execute(self, *_args, **_kwargs):
+            return None
+
+        def fetchone(self):
+            return {"MaBaoCao": 100, "LoaiNoiDung": "BaiViet", "IdNoiDung": 10, "TrangThai": "DaXuLy"}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(m10_model, "get_conn", lambda: _FakeConn())
+    with pytest.raises(ValueError, match="REPORT_ALREADY_RESOLVED"):
+        m10_model.resolve_report_transaction(
+            report_id=100,
+            admin_id=1,
+            quyet_dinh="BacBo",
+            ghi_chu_xu_ly=None,
+            report_status="TuChoi",
+            content_status=None,
+            lock_owner_id=None,
+            notifications=[],
+        )
+
+
 def test_module10_tkinter_view_smoke():
     try:
         root = tk.Tk()
     except tk.TclError:
         pytest.skip("No GUI display available")
     root.withdraw()
-    view = Module10View(root, server_url="http://127.0.0.1:8000")
+    token_box = {"tok": ""}
+    view = Module10View(
+        root,
+        server_url="http://127.0.0.1:8000",
+        get_token=lambda: token_box["tok"],
+        get_server_url=lambda: "http://127.0.0.1:8000",
+    )
     assert len(view.nb.tabs()) == 4
+    assert view._m02_view is not None
+    assert view._m07_view is not None
+    assert view._m02_view._get_token_cb == view._token
+    assert view._m07_view._get_token_cb == view._token
+    token_box["tok"] = "test-tok"
+    assert view._m02_view._get_token_cb() == "test-tok"
+    assert view._m07_view._get_token_cb() == "test-tok"
+    token_box["tok"] = ""
+
+    view._reports_by_id = {
+        1: {
+            "MaBaoCao": 1,
+            "LoaiNoiDung": "BaiViet",
+            "IdNoiDung": 10,
+            "TenNguoiBaoCao": "SV A",
+            "TrangThai": "DaXuLy",
+            "GhiChuXuLy": "Ghi chú cũ",
+        },
+        2: {
+            "MaBaoCao": 2,
+            "LoaiNoiDung": "BaiViet",
+            "IdNoiDung": 11,
+            "TenNguoiBaoCao": "SV B",
+            "TrangThai": "ChoDuyet",
+            "GhiChuXuLy": None,
+        },
+    }
+    view.reports_tree.insert("", "end", iid="1", values=(1, "BaiViet", 10, "SV A", "Spam", "DaXuLy", "AnNoiDung"))
+    view.reports_tree.insert("", "end", iid="2", values=(2, "BaiViet", 11, "SV B", "Spam", "ChoDuyet", "-"))
+    view.reports_tree.selection_set("1")
+    view._on_select_report()
+    assert view.r_note.get() == "Ghi chú cũ"
+
+    view.reports_tree.selection_set("2")
+    view._on_select_report()
+    assert view.r_note.get() == ""
+
+    view.on_session_changed()
+    assert len(view.reports_tree.get_children()) == 0
+    root.update_idletasks()
     root.destroy()

@@ -828,6 +828,21 @@ class Module06View(ttk.Frame):
         if messagebox.askyesno("Chấp nhận gia nhập", f"Chấp nhận cho '{applicant_name}' vào nhóm học này?"):
             self.review_selected_request("DaThamGia")
 
+    def _parse_spinbox_int(self, var: tk.Variable, field_label: str) -> int | None:
+        try:
+            value = int(var.get())
+        except (tk.TclError, ValueError):
+            msg = f"{field_label} phải là số nguyên từ 2 đến 200."
+            self._set_status(msg, True)
+            messagebox.showwarning("Giá trị không hợp lệ", msg)
+            return None
+        if value < 2 or value > 200:
+            msg = f"{field_label} phải từ 2 đến 200 thành viên."
+            self._set_status(msg, True)
+            messagebox.showwarning("Giá trị không hợp lệ", msg)
+            return None
+        return value
+
     def create_group(self) -> None:
         tok = self._token()
         if not tok:
@@ -865,12 +880,16 @@ class Module06View(ttk.Frame):
             messagebox.showwarning("Thiếu thông tin", "Vui lòng chọn Môn học và Cộng đồng.")
             return
 
+        max_members = self._parse_spinbox_int(self.new_max_var, "Sĩ số tối đa")
+        if max_members is None:
+            return
+
         payload = {
             "ma_mon_hoc": subj_id,
             "ma_cong_dong": comm_id,
             "ten_nhom": ten_nhom,
             "muc_tieu": self.new_goal_var.get().strip(),
-            "so_thanh_vien_toi_da": int(self.new_max_var.get()),
+            "so_thanh_vien_toi_da": max_members,
         }
         url = f"{self._server_url()}/api/m06/groups"
 
@@ -959,8 +978,11 @@ class Module06View(ttk.Frame):
         if not tok:
             self._set_status("Bạn cần đăng nhập bằng tài khoản Trưởng nhóm.", True)
             return
+        new_cap = self._parse_spinbox_int(self.edit_cap_var, "Sức chứa tối đa")
+        if new_cap is None:
+            return
         url = f"{self._server_url()}/api/m06/groups/{gid}/capacity"
-        payload = {"so_thanh_vien_toi_da": int(self.edit_cap_var.get())}
+        payload = {"so_thanh_vien_toi_da": new_cap}
 
         def on_done(res):
             status, data = res

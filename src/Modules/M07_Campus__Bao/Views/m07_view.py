@@ -134,8 +134,15 @@ class Module07View(ttk.Frame):
     def load_initial_data(self) -> None:
         self.load_meta()
         self.load_student_news(reset_page=True)
-        if self._token():
-            self.load_my_permissions()
+        self.load_my_permissions()
+
+    def refresh(self) -> None:
+        self.load_initial_data()
+
+    def on_session_changed(self) -> None:
+        """Refresh Campus news and role/category permissions after login or logout."""
+        self.load_student_news(reset_page=True)
+        self.load_my_permissions()
 
     def _build_header(self) -> None:
         hdr = ttk.Frame(self)
@@ -468,6 +475,10 @@ class Module07View(ttk.Frame):
                 "can_manage_any": False,
                 "can_delegate": False,
             }
+            self._admin_news.clear()
+            self._selected_admin_id = None
+            for iid in self.admin_tree.get_children():
+                self.admin_tree.delete(iid)
             self._apply_permission_visibility()
             return
 

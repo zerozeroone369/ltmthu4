@@ -141,7 +141,7 @@ def get_group_detail(group_id: int, viewer_id: int | None = None) -> dict | None
     """Load group header, active members, and pending join requests (if viewer is leader)."""
     with get_conn() as conn, conn.cursor() as cur:
         group = _fetch_group_row(cur, group_id, viewer_id=viewer_id)
-        if not group:
+        if not group or group.get("TrangThai") in {"BiAn", "DaXoa"}:
             return None
 
         cur.execute(

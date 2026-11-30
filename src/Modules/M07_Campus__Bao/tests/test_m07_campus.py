@@ -565,6 +565,33 @@ class TestM07Campus(unittest.TestCase):
             self.assertIsNone(embedded_m07[0]._quick_auth)
             self.assertEqual(embedded_m07[0]._active_section, "admin")
             self.assertEqual(embedded_m07[0]._token(), self.admin_tok)
+
+            # Verify on_session_changed updates permissions on login and clears on logout
+            session_token = {"tok": ""}
+            session_view = Module07View(
+                root,
+                server_url=self.base_url,
+                get_token=lambda: session_token["tok"],
+                get_server_url=lambda: self.base_url,
+            )
+            try:
+                session_view.on_session_changed()
+                self.assertEqual(session_view.nav_admin_btn.winfo_manager(), "")
+                session_token["tok"] = self.admin_tok
+                with patch(
+                    "src.Modules.M07_Campus__Bao.Views.m07_view.run_async_tk",
+                    side_effect=lambda _w, fn, on_done: on_done(fn()),
+                ):
+                    session_view.on_session_changed()
+                self.assertTrue(session_view._my_permissions.get("can_manage_any"))
+                self.assertTrue(session_view._my_permissions.get("can_delegate"))
+                self.assertEqual(session_view.nav_admin_btn.winfo_manager(), "pack")
+                session_token["tok"] = ""
+                session_view.on_session_changed()
+                self.assertFalse(session_view._my_permissions.get("can_manage_any"))
+                self.assertEqual(session_view.nav_admin_btn.winfo_manager(), "")
+            finally:
+                session_view.destroy()
         finally:
             if perm_dlg is not None and perm_dlg.winfo_exists():
                 perm_dlg.destroy()

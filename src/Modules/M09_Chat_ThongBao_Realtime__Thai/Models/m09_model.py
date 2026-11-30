@@ -1,9 +1,20 @@
 """PostgreSQL model for M09 messages and persisted notifications."""
 from __future__ import annotations
 
+from datetime import date, datetime
+
 from src.Shared.config.db import DATABASE_URL, get_conn
 
 TABLES = ["TinNhan", "ThongBao", "NguoiDung", "KetBan", "NhomHoc", "ThanhVienNhom"]
+
+
+def _serialize_row(row: dict | None) -> dict | None:
+    if row is None:
+        return None
+    return {
+        key: value.isoformat() if isinstance(value, (datetime, date)) else value
+        for key, value in row.items()
+    }
 
 
 def get_module_health() -> dict:
@@ -168,7 +179,7 @@ def create_message(
         sender = cur.fetchone()
         message["sender_name"] = sender["HoTen"] if sender else ""
         conn.commit()
-    return message, recipients
+    return _serialize_row(message), recipients
 
 
 def get_chat_history(
@@ -266,7 +277,7 @@ def get_chat_history(
             messages = list(cur.fetchall())
         conn.commit()
     messages.reverse()
-    return messages
+    return [_serialize_row(dict(m)) for m in messages]
 
 
 def create_notification(
@@ -298,7 +309,7 @@ def create_notification(
         )
         notification = dict(cur.fetchone())
         conn.commit()
-    return notification
+    return _serialize_row(notification)
 
 
 def list_notifications(user_id: int, unread_only: bool, limit: int, offset: int) -> list[dict]:
@@ -318,7 +329,7 @@ def list_notifications(user_id: int, unread_only: bool, limit: int, offset: int)
             """,
             (user_id, unread_only, limit, offset),
         )
-        return list(cur.fetchall())
+        return [_serialize_row(dict(row)) for row in cur.fetchall()]
 
 
 def mark_notification_read(user_id: int, notification_id: int) -> dict | None:
@@ -334,4 +345,4 @@ def mark_notification_read(user_id: int, notification_id: int) -> dict | None:
         )
         notification = cur.fetchone()
         conn.commit()
-    return dict(notification) if notification else None
+    return _serialize_row(dict(notification)) if notification else None

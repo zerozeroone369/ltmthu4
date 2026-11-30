@@ -1,7 +1,9 @@
 """Unit & integration tests for M09 (Chat, Notifications, WebSocket /ws)."""
 from __future__ import annotations
 
+import json
 import tkinter as tk
+from datetime import UTC, datetime
 
 import pytest
 from fastapi.testclient import TestClient
@@ -9,6 +11,7 @@ from starlette.websockets import WebSocketDisconnect
 
 import server
 from src.Modules.M09_Chat_ThongBao_Realtime__Thai.Controllers import m09_controller
+from src.Modules.M09_Chat_ThongBao_Realtime__Thai.Models import m09_model
 from src.Modules.M09_Chat_ThongBao_Realtime__Thai.Views.m09_view import Module09View
 from src.Shared.middlewares.auth_middleware import create_access_token
 
@@ -103,6 +106,73 @@ def test_m09_websocket_auth_and_chat_message(m09_headers, monkeypatch):
         assert evt_ack["payload"]["MaTinNhan"] == 101
 
 
+def test_m09_model_serializes_datetime_for_json(monkeypatch):
+    now = datetime(2026, 11, 30, 12, 0, tzinfo=UTC)
+
+    class _FakeCur:
+        def __init__(self):
+            self._last_sql = ""
+
+        def execute(self, sql, _params=None):
+            self._last_sql = sql
+
+        def fetchone(self):
+            if 'INSERT INTO "TinNhan"' in self._last_sql:
+                return {
+                    "MaTinNhan": 1,
+                    "MaNguoiGui": 1,
+                    "MaNguoiNhan": 2,
+                    "MaNhomHoc": None,
+                    "NoiDung": "Hi",
+                    "DaDoc": False,
+                    "ThoiGianGui": now,
+                }
+            if 'INSERT INTO "ThongBao"' in self._last_sql:
+                return {
+                    "MaThongBao": 5,
+                    "MaNguoiNhan": 2,
+                    "MaNguoiThucHien": 1,
+                    "LoaiThongBao": "TIN_NHAN",
+                    "NoiDung": "New msg",
+                    "LienKet": None,
+                    "DaDoc": False,
+                    "NgayTao": now,
+                }
+            if 'SELECT 1 FROM "NguoiDung"' in self._last_sql:
+                return {"ok": 1}
+            if 'SELECT "HoTen"' in self._last_sql:
+                return {"HoTen": "Sinh viên 1"}
+            return {"blocked": False}
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    class _FakeConn:
+        def cursor(self):
+            return _FakeCur()
+
+        def commit(self):
+            return None
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *_args):
+            return False
+
+    monkeypatch.setattr(m09_model, "get_conn", lambda: _FakeConn())
+    msg, _ = m09_model.create_message(1, "Hi", recipient_id=2)
+    assert isinstance(msg["ThoiGianGui"], str)
+    assert json.loads(json.dumps(msg))["ThoiGianGui"] == now.isoformat()
+
+    notif = m09_model.create_notification(2, 1, "TIN_NHAN", "New msg")
+    assert isinstance(notif["NgayTao"], str)
+    assert json.loads(json.dumps(notif))["NgayTao"] == now.isoformat()
+
+
 def test_m09_tkinter_view_smoke():
     try:
         root = tk.Tk()
@@ -111,5 +181,26 @@ def test_m09_tkinter_view_smoke():
     root.withdraw()
     view = Module09View(root, server_url="http://127.0.0.1:8000")
     assert view is not None
+
+    view._ws_connected = True
+    view._handle_ws_event({"event": "error", "payload": {"detail": "Bad payload"}})
+    assert view._ws_connected is True
+
+    view._handle_ws_event(
+        {"event": "ack", "payload": {"MaTinNhan": 101, "MaNguoiGui": 1, "NoiDung": "Ping WS"}}
+    )
+    assert "Ping WS" in view.chat_text.get("1.0", "end")
+
+    view.load_notifications = lambda: None
+    view._handle_ws_event({"event": "campus_post", "payload": {"content": "Học bổng mới"}})
+    assert "Học bổng mới" in view.status_var.get()
+
+    view._handle_ws_event({"event": "join_request", "payload": {"content": "Xin vào nhóm"}})
+    assert "Xin vào nhóm" in view.status_var.get()
+
+    view._handle_ws_event({"event": "disconnected", "payload": {}})
+    assert view._ws_connected is False
+
+    view.on_session_changed()
     root.update_idletasks()
     root.destroy()

@@ -35,8 +35,16 @@ def get_feed(user_id: int, category: str | None, limit: int, offset: int) -> lis
             ),
             community_scope AS (
                 SELECT c."MaCongDong", c."MaCongDongCha", c."TenCongDong", 0 AS depth
-                FROM "CongDong" c
-                JOIN viewer v ON v."MaLop" = c."MaCongDong"
+                FROM viewer v
+                LEFT JOIN "CongDong" cls ON cls."MaCongDong" = v."MaLop"
+                JOIN "CongDong" c ON (
+                    (cls."MaCongDong" IS NOT NULL AND c."MaCongDong" = cls."MaCongDong")
+                    OR (
+                        cls."MaCongDong" IS NULL
+                        AND (c."MaCongDongCha" IS NULL OR c."CapDo" = 'Truong')
+                        AND c."TrangThai" = 'DangHoatDong'
+                    )
+                )
                 UNION ALL
                 SELECT parent."MaCongDong", parent."MaCongDongCha",
                        parent."TenCongDong", child.depth + 1
@@ -62,8 +70,8 @@ def get_feed(user_id: int, category: str | None, limit: int, offset: int) -> lis
                     author."MaNguoiDung" AS author_id,
                     author."HoTen" AS author_name,
                     author."AnhDaiDien" AS author_avatar,
-                    scope."MaCongDong" AS community_id,
-                    scope."TenCongDong" AS community_name,
+                    cd."MaCongDong" AS community_id,
+                    cd."TenCongDong" AS community_name,
                     p."DanhMuc"::text AS category,
                     NULL::text AS title,
                     p."NoiDung" AS content,
@@ -84,13 +92,15 @@ def get_feed(user_id: int, category: str | None, limit: int, offset: int) -> lis
                         WHERE t."MaBaiViet" = p."MaBaiViet"
                     ) AS liked_by_me,
                     p."NgayTao" AS created_at,
-                    scope.depth AS community_depth
+                    COALESCE(scope.depth, 5) AS community_depth
                 FROM "BaiViet" p
                 JOIN "NguoiDung" author ON author."MaNguoiDung" = p."MaNguoiDung"
-                JOIN community_scope scope ON scope."MaCongDong" = p."MaCongDong"
+                JOIN "CongDong" cd ON cd."MaCongDong" = p."MaCongDong"
+                LEFT JOIN community_scope scope ON scope."MaCongDong" = p."MaCongDong"
                 CROSS JOIN viewer
                 WHERE p."TrangThai" = 'HienThi'
                   AND author."TrangThai" = 'HoatDong'
+                  AND (scope."MaCongDong" IS NOT NULL OR p."MaNguoiDung" = viewer."MaNguoiDung")
                   AND NOT EXISTS (
                       SELECT 1 FROM blocked_users b
                       WHERE b."MaNguoiDung" = author."MaNguoiDung"

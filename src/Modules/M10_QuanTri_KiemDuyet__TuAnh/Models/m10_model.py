@@ -121,6 +121,33 @@ def update_user_lock_status(user_id: int, trang_thai: str) -> dict | None:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
+            SELECT "MaNguoiDung", "VaiTro", "TrangThai"
+            FROM "NguoiDung"
+            WHERE "MaNguoiDung" = %s
+            FOR UPDATE
+            """,
+            (user_id,),
+        )
+        target = cur.fetchone()
+        if not target:
+            return None
+        if (
+            trang_thai == "BiKhoa"
+            and target["VaiTro"] == "QuanTriVien"
+            and target["TrangThai"] == "HoatDong"
+        ):
+            cur.execute(
+                """
+                SELECT "MaNguoiDung"
+                FROM "NguoiDung"
+                WHERE "VaiTro" = 'QuanTriVien' AND "TrangThai" = 'HoatDong'
+                FOR UPDATE
+                """
+            )
+            if len(cur.fetchall()) <= 1:
+                raise PermissionError("LAST_ACTIVE_ADMIN")
+        cur.execute(
+            """
             UPDATE "NguoiDung"
             SET "TrangThai" = %s, "NgayCapNhat" = NOW()
             WHERE "MaNguoiDung" = %s
@@ -135,6 +162,33 @@ def update_user_lock_status(user_id: int, trang_thai: str) -> dict | None:
 
 def update_user_role(user_id: int, vai_tro: str) -> dict | None:
     with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT "MaNguoiDung", "VaiTro", "TrangThai"
+            FROM "NguoiDung"
+            WHERE "MaNguoiDung" = %s
+            FOR UPDATE
+            """,
+            (user_id,),
+        )
+        target = cur.fetchone()
+        if not target:
+            return None
+        if (
+            target["VaiTro"] == "QuanTriVien"
+            and vai_tro == "SinhVien"
+            and target["TrangThai"] == "HoatDong"
+        ):
+            cur.execute(
+                """
+                SELECT "MaNguoiDung"
+                FROM "NguoiDung"
+                WHERE "VaiTro" = 'QuanTriVien' AND "TrangThai" = 'HoatDong'
+                FOR UPDATE
+                """
+            )
+            if len(cur.fetchall()) <= 1:
+                raise PermissionError("LAST_ACTIVE_ADMIN")
         cur.execute(
             """
             UPDATE "NguoiDung"
@@ -290,7 +344,7 @@ def resolve_report_transaction(
         with conn.cursor() as cur:
             cur.execute(
                 """
-                SELECT "MaBaoCao", "LoaiNoiDung", "IdNoiDung"
+                SELECT "MaBaoCao", "LoaiNoiDung", "IdNoiDung", "TrangThai"
                 FROM "BaoCaoViPham"
                 WHERE "MaBaoCao" = %s
                 FOR UPDATE
@@ -300,6 +354,8 @@ def resolve_report_transaction(
             report_row = cur.fetchone()
             if not report_row:
                 raise LookupError("REPORT_NOT_FOUND")
+            if report_row["TrangThai"] != "ChoDuyet":
+                raise ValueError("REPORT_ALREADY_RESOLVED")
 
             if content_status:
                 meta = CONTENT_TARGETS.get(report_row["LoaiNoiDung"])
@@ -310,6 +366,29 @@ def resolve_report_transaction(
                     )
 
             if lock_owner_id is not None:
+                cur.execute(
+                    """
+                    SELECT "MaNguoiDung", "VaiTro", "TrangThai"
+                    FROM "NguoiDung"
+                    WHERE "MaNguoiDung" = %s
+                    FOR UPDATE
+                    """,
+                    (lock_owner_id,),
+                )
+                owner_row = cur.fetchone()
+                if not owner_row:
+                    raise LookupError("USER_NOT_FOUND")
+                if owner_row["VaiTro"] == "QuanTriVien" and owner_row["TrangThai"] == "HoatDong":
+                    cur.execute(
+                        """
+                        SELECT "MaNguoiDung"
+                        FROM "NguoiDung"
+                        WHERE "VaiTro" = 'QuanTriVien' AND "TrangThai" = 'HoatDong'
+                        FOR UPDATE
+                        """
+                    )
+                    if len(cur.fetchall()) <= 1:
+                        raise PermissionError("LAST_ACTIVE_ADMIN")
                 cur.execute(
                     """
                     UPDATE "NguoiDung"
