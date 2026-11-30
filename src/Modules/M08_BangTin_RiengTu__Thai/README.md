@@ -1,22 +1,43 @@
-# M8 — Khung Tkinter Chung, Bảng tin & Riêng tư
+# M08 — Bảng tin, Quyền riêng tư & Chặn liên lạc
 
-- **Thành viên sở hữu (End-to-End):** Thái (UI Lead)
-- **Thư mục MVC:** `src/Modules/M08_BangTin_RiengTu__Thai`
-- **Ngôn ngữ:** Python 3 (FastAPI Controller + PostgreSQL `psycopg` Model + Tkinter Desktop View)
-- **Bảng PostgreSQL (trong 18 bảng tinh gọn):** `NguoiDung`, `KetBan`
-- **Endpoints / WebSocket dự kiến:**
-  - `GET /api/m08/feed`
-  - `PUT /api/m08/privacy`
-  - `POST /api/m08/block/{targetId}`
-  - `DELETE /api/m08/block/{targetId}`
+- **Phụ trách:** Thái (UI Lead)
+- **MVC:** `Models/m08_model.py` → `Controllers/m08_controller.py` → `Views/m08_view.py`
+- **CSDL:** `"NguoiDung"`, `"KetBan"`, `"BaiViet"`, `"BinhLuan"`, `"TuongTac"`, `"TaiLieu"`, `"CauHoi"`, `"TinTruong"`.
+- **Xác thực:** mọi API cần `Authorization: Bearer <JWT>` do M01 cấp; ID người xem luôn lấy từ token.
 
-## Phạm vi chức năng
-Dựng khung cửa sổ Tkinter chính (Sidebar, Header, chuyển đổi 10 Module trong client_app.py) cho cả nhóm; Bảng tin thông minh lọc theo 5 cấp cộng đồng & 4 chủ đề; Quyền riêng tư (CaiDatRiengTu trong NguoiDung) & Chặn người dùng (KetBan DaChan).
+## API
 
-## Quy trình 4 Bước hoàn thành
-- **B1 (Model Feed & Riêng tư):** Viết truy vấn hợp nhất Bảng tin từ BaiViet/TaiLieu/CauHoi/TinTruong và đọc/lưu CaiDatRiengTu, trạng thái DaChan.
-- **B2 (Controller & Lọc quyền):** Viết Controller GET /api/m08/feed ưu tiên nội dung từ Lớp → Trường, đồng thời ẩn bài của người đang bị chặn.
-- **B3 (Tkinter Layout & Views):** Dựng khung client_app.py để các thành viên nhúng View vào, cùng màn hình Bảng tin & Cài đặt riêng tư.
-- **B4 (Demo & KPI):** Test ẩn SĐT/Email và chặn 1 tài khoản → người bị chặn không thấy thông tin riêng tư và không nhắn tin được.
+| Method | Path | Mô tả |
+|---|---|---|
+| `GET` | `/api/m08/feed?category=HocTap&limit=30&offset=0` | Bảng tin theo cấp cộng đồng từ Lớp lên Trường, mới nhất trước trong cùng cấp. `category` tùy chọn. |
+| `GET` | `/api/m08/privacy` | Đọc cài đặt của tài khoản hiện tại. |
+| `PUT` | `/api/m08/privacy` | Cập nhật một hoặc nhiều trường `hienSdt`, `hienEmail`, `hienBaiViet`. |
+| `GET` | `/api/m08/users/{target_id}/profile` | Hồ sơ công khai; SĐT/Email được lọc ở Server theo quyền của chủ hồ sơ. |
+| `GET` | `/api/m08/blocks` | Danh sách tài khoản do người hiện tại chặn. |
+| `POST` | `/api/m08/block/{target_id}` | Chặn; quan hệ bạn bè/lời mời giữa hai tài khoản được thay bằng trạng thái `DaChan`. |
+| `DELETE` | `/api/m08/block/{target_id}` | Gỡ trạng thái chặn do người hiện tại tạo. |
 
-**KPI:** Khung App Desktop thống nhất cho 5 thành viên, Bảng tin tải nhanh và tôn trọng đúng quyền riêng tư.
+Ví dụ cập nhật:
+
+```json
+{
+  "hienSdt": "BanBe",
+  "hienEmail": "CongDong",
+  "hienBaiViet": "CongDong"
+}
+```
+
+Giá trị audience hợp lệ: `ChiMinhToi`, `BanBe`, `CongDong`. `CongDong` cho phép người cùng một nhánh cộng đồng đào tạo; `BanBe` yêu cầu `"KetBan"."TrangThai" = 'BanBe'`. Mặc định nếu chưa có `hienBaiViet` là `CongDong`. Cài đặt được lưu dưới dạng JSON trong cột `"NguoiDung"."CaiDatRiengTu"` (`TEXT`); Server từ chối cấu hình JSON sai thay vì tự thay bằng giá trị mặc định.
+
+Feed gộp bài viết, tài liệu đã `CongBo`, câu hỏi `DangMo` và tin trường `CongBo` còn hạn. Nội dung được giới hạn vào nhánh cộng đồng của người xem; bài bị ẩn, tài khoản không hoạt động và tác giả bị chặn theo một trong hai chiều không được trả về. Bài viết tôn trọng `hienBaiViet`; số lượt thích và bình luận được đếm từ `"TuongTac"`/`"BinhLuan"`, trạng thái thích của người xem lấy từ `"TuongTac"`.
+
+## Desktop View
+
+`Module08View` được nhúng trong `client_app.py`, có tab Bảng tin và tab Riêng tư/Chặn. Các request chạy ở worker thread, kết quả được chuyển về Tkinter qua hàng đợi và `after()`; không gọi widget từ worker. Lỗi HTTP, token hết hạn, mất mạng, danh sách rỗng và mã người dùng không hợp lệ đều hiện trên thanh trạng thái.
+
+## Lưu ý vận hành
+
+- Chạy schema `database/01_schema_18_tables_postgres.sql` trước khi gọi API.
+- Mỗi yêu cầu dùng tham số SQL `%s`; chỉ tên bảng/cột cố định trong mã nguồn được ghép vào SQL.
+- API hồ sơ không trả số điện thoại/email nếu quyền của chủ hồ sơ không cho phép; quan hệ chặn hai chiều ngăn xem hồ sơ và dùng M09.
+- Khi gỡ chặn, quan hệ bạn bè cũ không tự khôi phục; người dùng có thể gửi lời mời kết bạn lại qua M03.
