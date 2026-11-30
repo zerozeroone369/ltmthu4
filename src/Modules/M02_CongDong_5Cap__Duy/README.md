@@ -1,22 +1,26 @@
 # M2 — Cây Cộng đồng 5 Cấp (Trường → Lớp)
 
-- **Thành viên sở hữu (End-to-End):** Duy (Full-stack Module)
-- **Thư mục MVC:** `src/Modules/M02_CongDong_5Cap__Duy`
-- **Ngôn ngữ:** Python 3 (FastAPI Controller + PostgreSQL `psycopg` Model + Tkinter Desktop View)
-- **Bảng PostgreSQL (trong 18 bảng tinh gọn):** `CongDong`
-- **Endpoints / WebSocket dự kiến:**
-  - `GET /api/m02/communities/roots`
-  - `GET /api/m02/communities/{parentId}/children`
-  - `GET /api/m02/communities/chain/{lopId}`
-  - `CRUD /api/m02/admin/communities`
+- **Phụ trách:** Duy (*Full-stack Module*)
+- **Cấu trúc MVC:** `Models/m02_model.py` → `Services/m02_service.py` → `Controllers/m02_controller.py` → `Views/m02_view.py` ([view_helpers.py](Views/view_helpers.py))
+- **Bảng PostgreSQL:** `"CongDong"` (tự tham chiếu `MaCongDongCha` cho đủ 5 cấp `Truong → Khoa → Nganh → KhoaHoc → Lop`)
+- **Kiểm thử:** `tests/test_m02_community.py`
 
-## Phạm vi chức năng
-Quản lý trọn vẹn 5 cấp (Truong → Khoa → Nganh → KhoaHoc → Lop) trên 1 bảng CongDong tự tham chiếu MaCongDongCha; cấp API lọc nối tiếp cho màn Đăng ký & Hồ sơ; trang Admin sửa/ngừng đơn vị.
+## API Endpoints (`/api/m02`)
 
-## Quy trình 4 Bước hoàn thành
-- **B1 (Model & Seed 5 cấp):** Tạo Model truy vấn đệ quy/nối tiếp bảng CongDong & script 02_seed_5_cap_truong.sql.
-- **B2 (Controller 5 cấp):** Viết API lấy danh sách con theo MaCongDongCha và suy ngược đủ 5 cấp từ MaLop của sinh viên.
-- **B3 (Tkinter Desktop View):** Dựng Combobox cascading Trường→Khoa→Ngành→Khóa→Lớp và khung Admin thêm/sửa đơn vị.
-- **B4 (Demo & KPI):** Test chọn lớp ở Đăng ký & thêm mới 1 lớp ở màn Admin hiện ngay sang danh sách chọn.
+| Method | Path | Quyền | Mô tả |
+| :-: | :--- | :--- | :--- |
+| `GET` | `/api/m02/status` | Public | Kiểm tra trạng thái module và kết nối DB |
+| `GET` | `/api/m02/communities/roots` | Public | Danh sách các Trường đang hoạt động (`MaCongDongCha IS NULL`) |
+| `GET` | `/api/m02/communities/{parent_id}/children` | Public | Danh sách cấp con trực tiếp của một đơn vị |
+| `GET` | `/api/m02/communities/chain/{lop_id}` | Public | Truy vấn đệ quy ngược chuỗi 5 cấp từ Lớp lên Trường |
+| `GET` | `/api/m02/communities/tree` | Public | Trả danh sách phẳng và cây phân cấp lồng nhau |
+| `GET` | `/api/m02/communities/{community_id}/descendants` | Public | Danh sách ID nhánh con thuộc một đơn vị |
+| `GET` | `/api/m02/admin/communities` | Admin | Lọc, tìm kiếm toàn bộ đơn vị (kể cả `NgungHoatDong`) |
+| `POST` | `/api/m02/admin/communities` | Admin | Tạo mới đơn vị (kiểm tra đúng cặp cấp cha–con & chống trùng `KyHieu`) |
+| `PUT` | `/api/m02/admin/communities/{community_id}` | Admin | Cập nhật tên, ký hiệu, năm bắt đầu, đơn vị cha (chống vòng lặp) hoặc trạng thái |
+| `DELETE` | `/api/m02/admin/communities/{community_id}` | Admin | Tạm ngưng đơn vị (`cascade=true` để ngừng cả nhánh con) |
 
-**KPI:** Biểu diễn đủ 5 cấp đào tạo chỉ bằng 1 bảng CongDong duy nhất, gọn nhẹ không dư bảng.
+## Desktop View (`Module02View`)
+
+- **Tab Chọn & Xem Cây 5 Cấp:** Bộ lọc 5 Combobox nối tiếp (`Trường → Khoa → Ngành → Khóa học → Lớp`), hiển thị chuỗi phân cấp đầy đủ và `Treeview` toàn bộ cây cộng đồng.
+- **Tab Quản trị Đơn vị (Admin):** Hỗ trợ lọc, thêm mới, chỉnh sửa và tạm ngưng đơn vị; tự kế thừa session token khi được nhúng trong tab Quản trị của `Module10View`.
