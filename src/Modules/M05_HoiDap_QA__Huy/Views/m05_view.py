@@ -1,15 +1,561 @@
-"""Tkinter Desktop View cho M5: Hỏi đáp Học thuật (Q&A & Upvote) (Huy)."""
+"""Tkinter Desktop View cho M5: Hỏi đáp Học thuật (Q&A & Upvote) (Huy).
+Giao diện người dùng Desktop (Tkinter / ttk):
+- Tìm kiếm & lọc câu hỏi theo môn học, từ khóa, thẻ hashtags (#Socket, #SQL, #Python).
+- Hiển thị danh sách câu hỏi kèm trạng thái giải quyết và số lượng câu trả lời.
+- Xem chi tiết câu hỏi và danh sách câu trả lời sắp xếp thông minh (Đáp án đúng & Upvote cao lên đầu).
+- Đặt câu hỏi mới theo môn học.
+- Gửi câu trả lời giải đáp thắc mắc.
+- Bấm Upvote cho câu trả lời hữu ích (1 lần/người).
+- Chủ câu hỏi / Admin chốt Đáp án đúng (Ghim nổi bật).
+"""
+from __future__ import annotations
+
+import json
+import queue
+import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
+from typing import Callable
+
+from src.Shared.client_api import ApiError, query_path, request_json
 
 
 class Module05View(ttk.Frame):
-    """Màn hình Desktop Tkinter (KHÔNG phải Web) cho M5 — kết nối Render Server."""
+    """Màn hình Desktop Diễn Đàn Hỏi Đáp Học Thuật Q&A (Huy - M5)."""
 
-    def __init__(self, parent, server_url: str = ""):
-        super().__init__(parent, padding=16)
-        self.server_url = server_url
-        ttk.Label(self, text="M5: Hỏi đáp Học thuật (Q&A & Upvote)", font=("Segoe UI", 13, "bold")).pack(anchor="w")
-        ttk.Label(self, text="Phụ trách: Huy (Full-stack Module)", foreground="#2563eb").pack(anchor="w", pady=(2, 8))
-        ttk.Label(self, text="Chức năng: Đặt câu hỏi theo MonHoc kèm từ khóa TheTuKhoa (#Socket, #SQL, #Python); Gửi câu trả lời; Bấm Upvote hữu ích (1 lần/người qua BinhChonCauTraLoi); Chủ câu hỏi chốt Đáp án đúng.", wraplength=640, justify="left").pack(anchor="w", pady=(0, 8))
-        ttk.Label(self, text="Bảng PostgreSQL: CauHoi, CauTraLoi, BinhChonCauTraLoi", font=("Consolas", 9)).pack(anchor="w")
+    def __init__(
+        self,
+        parent,
+        server_url: str = "",
+        token_provider: Callable[[], str] | None = None,
+        server_url_provider: Callable[[], str] | None = None,
+    ):
+        super().__init__(parent, padding=12)
+        self.server_url = server_url or "http://127.0.0.1:8000"
+        self.token_provider = token_provider or (lambda: "")
+        self.server_url_provider = server_url_provider or (lambda: self.server_url)
+
+        self._events: queue.Queue = queue.Queue()
+        self._subjects: list[dict] = []
+        self._questions_data: list[dict] = []
+        self._current_answers: list[dict] = []
+        self._selected_question: dict | None = None
+
+        self._build_ui()
+        self.after(100, self._drain_events)
+        self.load_subjects()
+        self.refresh_questions()
+
+    def _drain_events(self) -> None:
+        while not self._events.empty():
+            try:
+                fn, args = self._events.get_nowait()
+                fn(*args)
+            except Exception:
+                pass
+        self.after(100, self._drain_events)
+
+    def _post_event(self, fn: Callable, *args) -> None:
+        self._events.put((fn, args))
+
+    def _get_server_url(self) -> str:
+        return self.server_url_provider().rstrip("/")
+
+    def _build_ui(self) -> None:
+        # Header
+        header = ttk.Frame(self)
+        header.pack(fill="x", pady=(0, 10))
+
+        ttk.Label(
+            header,
+            text="M5 · Diễn Đàn Hỏi Đáp Học Thuật (Q&A & Upvote)",
+            font=("Segoe UI", 13, "bold"),
+        ).pack(side="left")
+
+        ttk.Label(
+            header,
+            text="Phụ trách: Huy (Full-stack)",
+            foreground="#2563eb",
+            font=("Segoe UI", 10, "italic"),
+        ).pack(side="left", padx=12)
+
+        self.status_var = tk.StringVar(value="Sẵn sàng")
+        ttk.Label(header, textvariable=self.status_var, foreground="#64748b").pack(side="right")
+
+        # Thanh tìm kiếm & lọc
+        filter_bar = ttk.LabelFrame(self, text="Tìm kiếm & Lọc câu hỏi", padding=8)
+        filter_bar.pack(fill="x", pady=(0, 8))
+
+        ttk.Label(filter_bar, text="Môn học:").pack(side="left", padx=(0, 4))
+        self.subject_var = tk.StringVar(value="Tất cả")
+        self.subject_cb = ttk.Combobox(filter_bar, textvariable=self.subject_var, state="readonly", width=18)
+        self.subject_cb.pack(side="left", padx=(0, 8))
+
+        ttk.Label(filter_bar, text="Từ khóa / #Thẻ:").pack(side="left", padx=(0, 4))
+        self.search_entry = ttk.Entry(filter_bar, width=22)
+        self.search_entry.pack(side="left", padx=(0, 8))
+        self.search_entry.bind("<Return>", lambda e: self.refresh_questions())
+
+        ttk.Label(filter_bar, text="Trạng thái:").pack(side="left", padx=(0, 4))
+        self.status_filter_var = tk.StringVar(value="Tất cả")
+        self.status_filter_cb = ttk.Combobox(
+            filter_bar,
+            textvariable=self.status_filter_var,
+            values=("Tất cả", "Chưa giải quyết", "Đã giải quyết"),
+            state="readonly",
+            width=15,
+        )
+        self.status_filter_cb.pack(side="left", padx=(0, 8))
+
+        ttk.Button(filter_bar, text="Tìm kiếm", command=self.refresh_questions).pack(side="left", padx=(0, 6))
+        ttk.Button(filter_bar, text="Làm mới", command=self.refresh_questions).pack(side="left", padx=(0, 6))
+        ttk.Button(filter_bar, text="+ Đặt câu hỏi mới", command=self.open_ask_dialog).pack(side="right")
+
+        # Phân chia 2 vùng: Danh sách câu hỏi (Trên) & Chi tiết + Câu trả lời (Dưới)
+        paned = ttk.PanedWindow(self, orient="vertical")
+        paned.pack(fill="both", expand=True)
+
+        # Khung danh sách câu hỏi
+        top_frame = ttk.Frame(paned)
+        paned.add(top_frame, weight=1)
+
+        cols = ("id", "title", "subject", "tags", "answers", "status", "author", "created")
+        self.tree = ttk.Treeview(top_frame, columns=cols, show="headings", selectmode="browse")
+
+        self.tree.heading("id", text="Mã")
+        self.tree.heading("title", text="Tiêu đề câu hỏi")
+        self.tree.heading("subject", text="Môn học")
+        self.tree.heading("tags", text="Thẻ từ khóa")
+        self.tree.heading("answers", text="Câu trả lời")
+        self.tree.heading("status", text="Trạng thái")
+        self.tree.heading("author", text="Người hỏi")
+        self.tree.heading("created", text="Thời gian")
+
+        self.tree.column("id", width=45, anchor="center")
+        self.tree.column("title", width=250, anchor="w")
+        self.tree.column("subject", width=120, anchor="w")
+        self.tree.column("tags", width=110, anchor="w")
+        self.tree.column("answers", width=80, anchor="center")
+        self.tree.column("status", width=110, anchor="center")
+        self.tree.column("author", width=120, anchor="w")
+        self.tree.column("created", width=100, anchor="center")
+
+        tree_scroll = ttk.Scrollbar(top_frame, orient="vertical", command=self.tree.yview)
+        self.tree.configure(yscrollcommand=tree_scroll.set)
+
+        self.tree.pack(side="left", fill="both", expand=True)
+        tree_scroll.pack(side="right", fill="y")
+        self.tree.bind("<<TreeviewSelect>>", self._on_question_selected)
+
+        # Khung chi tiết câu hỏi & thảo luận (Dưới)
+        bottom_frame = ttk.LabelFrame(paned, text="Nội dung thảo luận & Các câu trả lời", padding=8)
+        paned.add(bottom_frame, weight=2)
+
+        # Tiêu đề & nội dung câu hỏi được chọn
+        self.q_title_lbl = ttk.Label(bottom_frame, text="Chọn một câu hỏi để xem câu trả lời", font=("Segoe UI", 11, "bold"))
+        self.q_title_lbl.pack(anchor="w", pady=(0, 2))
+
+        self.q_meta_lbl = ttk.Label(bottom_frame, text="", foreground="#64748b")
+        self.q_meta_lbl.pack(anchor="w", pady=(0, 4))
+
+        self.q_content_txt = tk.Text(bottom_frame, height=3, wrap="word", relief="solid", borderwidth=1, state="disabled")
+        self.q_content_txt.pack(fill="x", pady=(0, 6))
+
+        # Danh sách các câu trả lời
+        ans_box = ttk.Frame(bottom_frame)
+        ans_box.pack(fill="both", expand=True, pady=(0, 6))
+
+        ans_cols = ("id", "correct", "upvotes", "author", "content", "created")
+        self.ans_tree = ttk.Treeview(ans_box, columns=ans_cols, show="headings", selectmode="browse")
+
+        self.ans_tree.heading("id", text="ID")
+        self.ans_tree.heading("correct", text="Đáp án đúng")
+        self.ans_tree.heading("upvotes", text="Upvotes 👍")
+        self.ans_tree.heading("author", text="Người trả lời")
+        self.ans_tree.heading("content", text="Nội dung giải đáp")
+        self.ans_tree.heading("created", text="Thời gian")
+
+        self.ans_tree.column("id", width=40, anchor="center")
+        self.ans_tree.column("correct", width=95, anchor="center")
+        self.ans_tree.column("upvotes", width=80, anchor="center")
+        self.ans_tree.column("author", width=120, anchor="w")
+        self.ans_tree.column("content", width=380, anchor="w")
+        self.ans_tree.column("created", width=100, anchor="center")
+
+        ans_scroll = ttk.Scrollbar(ans_box, orient="vertical", command=self.ans_tree.yview)
+        self.ans_tree.configure(yscrollcommand=ans_scroll.set)
+
+        self.ans_tree.pack(side="left", fill="both", expand=True)
+        ans_scroll.pack(side="right", fill="y")
+
+        # Thanh nút thao tác câu trả lời
+        ans_actions = ttk.Frame(bottom_frame)
+        ans_actions.pack(fill="x")
+
+        ttk.Button(ans_actions, text="👍 Upvote hữu ích", command=self.upvote_selected_answer).pack(side="left", padx=(0, 6))
+        ttk.Button(ans_actions, text="✔ Chốt đáp án đúng", command=self.mark_correct_selected_answer).pack(side="left", padx=(0, 6))
+        ttk.Button(ans_actions, text="✍ Trả lời câu hỏi này", command=self.open_answer_dialog).pack(side="right")
+
+    # =========================================================================
+    # TẢI DỮ LIỆU
+    # =========================================================================
+
+    def load_subjects(self) -> None:
+        def worker():
+            try:
+                url = self._get_server_url()
+                data = request_json(url, "GET", "/api/m04/subjects")
+                items = data.get("items", [])
+                self._subjects = items
+                names = ["Tất cả"] + [f"{s.get('KyHieuMonHoc', '')} - {s.get('TenMonHoc', '')}" for s in items]
+                self._post_event(self._apply_subjects, names)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_subjects(self, names: list[str]) -> None:
+        self.subject_cb["values"] = names
+        if names:
+            self.subject_cb.current(0)
+
+    def refresh_questions(self) -> None:
+        self.status_var.set("Đang tìm kiếm câu hỏi...")
+        kw = self.search_entry.get().strip()
+
+        sub_id = None
+        idx = self.subject_cb.current()
+        if idx > 0 and idx - 1 < len(self._subjects):
+            sub_id = self._subjects[idx - 1]["MaMonHoc"]
+
+        status_txt = self.status_filter_var.get()
+        da_giai_quyet = None
+        if status_txt == "Đã giải quyết":
+            da_giai_quyet = True
+        elif status_txt == "Chưa giải quyết":
+            da_giai_quyet = False
+
+        def worker():
+            try:
+                url = self._get_server_url()
+                path = query_path(
+                    "/api/m05/questions",
+                    keyword=kw if not kw.startswith("#") else "",
+                    the_tu_khoa=kw if kw.startswith("#") else "",
+                    ma_mon_hoc=sub_id,
+                    da_giai_quyet=da_giai_quyet,
+                    limit=50,
+                )
+                data = request_json(url, "GET", path)
+                items = data.get("items", [])
+                self._questions_data = items
+                self._post_event(self._apply_questions, items)
+            except Exception as e:
+                self._post_event(self.status_var.set, f"Lỗi: {e}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_questions(self, questions: list[dict]) -> None:
+        for item in self.tree.get_children():
+            self.tree.delete(item)
+
+        for q in questions:
+            status = "✔ Đã giải quyết" if q.get("DaGiaiQuyet") else "Đang mở"
+            created = str(q.get("NgayTao", ""))[:16]
+
+            self.tree.insert(
+                "",
+                "end",
+                iid=str(q.get("MaCauHoi")),
+                values=(
+                    q.get("MaCauHoi"),
+                    q.get("TieuDe"),
+                    q.get("TenMonHoc", ""),
+                    q.get("TheTuKhoa", ""),
+                    q.get("SoCauTraLoi", 0),
+                    status,
+                    q.get("TenTacGia", "Sinh viên"),
+                    created,
+                ),
+            )
+        self.status_var.set(f"Đã tải {len(questions)} câu hỏi.")
+
+    def _on_question_selected(self, event=None) -> None:
+        sel = self.tree.selection()
+        if not sel:
+            return
+        qid = int(sel[0])
+
+        for q in self._questions_data:
+            if q.get("MaCauHoi") == qid:
+                self._selected_question = q
+                break
+
+        self.load_question_detail(qid)
+
+    def load_question_detail(self, qid: int) -> None:
+        def worker():
+            try:
+                url = self._get_server_url()
+                data = request_json(url, "GET", f"/api/m05/questions/{qid}")
+                self._post_event(self._apply_question_detail, data)
+            except Exception as e:
+                self._post_event(self.status_var.set, f"Lỗi: {e}")
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_question_detail(self, data: dict) -> None:
+        q = data.get("question", {})
+        answers = data.get("answers", [])
+        self._current_answers = answers
+
+        # Hiển thị tiêu đề và nội dung câu hỏi
+        self.q_title_lbl.config(text=f"[{q.get('TenMonHoc', '')}] {q.get('TieuDe', '')}")
+        tags = q.get("TheTuKhoa") or ""
+        author = q.get("TenTacGia") or "Sinh viên"
+        created = str(q.get("NgayTao", ""))[:16]
+        status = "✔ Đã chốt đáp án đúng" if q.get("DaGiaiQuyet") else "Đang tìm câu trả lời"
+        self.q_meta_lbl.config(text=f"Người hỏi: {author} · {created} · Thẻ: {tags} · {status}")
+
+        self.q_content_txt.config(state="normal")
+        self.q_content_txt.delete("1.0", "end")
+        self.q_content_txt.insert("end", q.get("NoiDung", ""))
+        self.q_content_txt.config(state="disabled")
+
+        # Cập nhật bảng câu trả lời
+        for item in self.ans_tree.get_children():
+            self.ans_tree.delete(item)
+
+        for a in answers:
+            is_correct = "✔ ĐÁP ÁN ĐÚNG" if a.get("LaCauTraLoiDung") else ""
+            upvotes = f"👍 {a.get('SoUpvote', 0)}"
+            author = a.get("TenNguoiTraLoi", "Sinh viên")
+            content = a.get("NoiDung", "")
+            created = str(a.get("NgayTao", ""))[:16]
+
+            self.ans_tree.insert(
+                "",
+                "end",
+                iid=str(a.get("MaCauTraLoi")),
+                values=(
+                    a.get("MaCauTraLoi"),
+                    is_correct,
+                    upvotes,
+                    author,
+                    content,
+                    created,
+                ),
+            )
+
+    # =========================================================================
+    # ĐẶT CÂU HỎI MỚI
+    # =========================================================================
+
+    def open_ask_dialog(self) -> None:
+        token = self.token_provider()
+        if not token:
+            messagebox.showwarning("Cần đăng nhập", "Vui lòng đăng nhập tài khoản trước khi đặt câu hỏi.")
+            return
+
+        top = tk.Toplevel(self)
+        top.title("Đặt câu hỏi thảo luận mới")
+        top.geometry("520x420")
+        top.grab_set()
+
+        frm = ttk.Frame(top, padding=16)
+        frm.pack(fill="both", expand=True)
+
+        ttk.Label(frm, text="Đặt Câu Hỏi Mới", font=("Segoe UI", 12, "bold")).pack(anchor="w", pady=(0, 10))
+
+        ttk.Label(frm, text="Tiêu đề câu hỏi (*):").pack(anchor="w", pady=(4, 2))
+        title_entry = ttk.Entry(frm, width=54)
+        title_entry.pack(fill="x", pady=2)
+
+        ttk.Label(frm, text="Môn học liên quan (*):").pack(anchor="w", pady=(4, 2))
+        subj_var = tk.StringVar()
+        subj_cb = ttk.Combobox(frm, textvariable=subj_var, state="readonly")
+        sub_items = [f"{s['MaMonHoc']} - {s.get('TenMonHoc')}" for s in self._subjects]
+        subj_cb["values"] = sub_items
+        if sub_items:
+            subj_cb.current(0)
+        subj_cb.pack(fill="x", pady=2)
+
+        ttk.Label(frm, text="Thẻ từ khóa (ví dụ: #Socket #Python #SQL):").pack(anchor="w", pady=(4, 2))
+        tag_entry = ttk.Entry(frm, width=54)
+        tag_entry.pack(fill="x", pady=2)
+
+        ttk.Label(frm, text="Nội dung câu hỏi chi tiết (*):").pack(anchor="w", pady=(4, 2))
+        content_txt = tk.Text(frm, height=6, wrap="word", relief="solid", borderwidth=1)
+        content_txt.pack(fill="both", expand=True, pady=2)
+
+        def do_submit():
+            title = title_entry.get().strip()
+            content = content_txt.get("1.0", "end").strip()
+            tags = tag_entry.get().strip()
+
+            if not title:
+                messagebox.showerror("Lỗi", "Vui lòng nhập tiêu đề câu hỏi.")
+                return
+            if not content:
+                messagebox.showerror("Lỗi", "Vui lòng nhập nội dung câu hỏi.")
+                return
+
+            idx = subj_cb.current()
+            if idx < 0 or idx >= len(self._subjects):
+                messagebox.showerror("Lỗi", "Vui lòng chọn một môn học.")
+                return
+            sub_id = self._subjects[idx]["MaMonHoc"]
+
+            top.destroy()
+            self.status_var.set("Đang gửi câu hỏi...")
+
+            def worker():
+                try:
+                    url = self._get_server_url()
+                    payload = {
+                        "tieu_de": title,
+                        "noi_dung": content,
+                        "ma_mon_hoc": sub_id,
+                        "ma_cong_dong": 1,
+                        "the_tu_khoa": tags,
+                    }
+                    request_json(url, "POST", "/api/m05/questions", token=token, payload=payload)
+                    self._post_event(messagebox.showinfo, "Thành công", "Đã đăng câu hỏi mới thành công!")
+                    self._post_event(self.refresh_questions)
+                except Exception as e:
+                    self._post_event(messagebox.showerror, "Lỗi", str(e))
+                    self._post_event(self.status_var.set, f"Lỗi: {e}")
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_box = ttk.Frame(frm)
+        btn_box.pack(fill="x", pady=(10, 0))
+        ttk.Button(btn_box, text="Đăng câu hỏi", command=do_submit).pack(side="right")
+        ttk.Button(btn_box, text="Hủy", command=top.destroy).pack(side="right", padx=8)
+
+    # =========================================================================
+    # TRẢ LỜI CÂU HỎI
+    # =========================================================================
+
+    def open_answer_dialog(self) -> None:
+        token = self.token_provider()
+        if not token:
+            messagebox.showwarning("Cần đăng nhập", "Vui lòng đăng nhập tài khoản trước khi trả lời.")
+            return
+
+        if not self._selected_question:
+            messagebox.showinfo("Thông báo", "Vui lòng chọn một câu hỏi để trả lời.")
+            return
+
+        qid = self._selected_question["MaCauHoi"]
+
+        top = tk.Toplevel(self)
+        top.title(f"Trả lời câu hỏi #{qid}")
+        top.geometry("480x280")
+        top.grab_set()
+
+        frm = ttk.Frame(top, padding=14)
+        frm.pack(fill="both", expand=True)
+
+        ttk.Label(frm, text="Nhập câu trả lời giải đáp:", font=("Segoe UI", 11, "bold")).pack(anchor="w", pady=(0, 6))
+
+        ans_txt = tk.Text(frm, height=6, wrap="word", relief="solid", borderwidth=1)
+        ans_txt.pack(fill="both", expand=True, pady=4)
+
+        def do_submit_answer():
+            noi_dung = ans_txt.get("1.0", "end").strip()
+            if not noi_dung:
+                messagebox.showerror("Lỗi", "Vui lòng nhập nội dung trả lời.")
+                return
+
+            top.destroy()
+            self.status_var.set("Đang gửi câu trả lời...")
+
+            def worker():
+                try:
+                    url = self._get_server_url()
+                    request_json(
+                        url,
+                        "POST",
+                        f"/api/m05/questions/{qid}/answers",
+                        token=token,
+                        payload={"noi_dung": noi_dung},
+                    )
+                    self._post_event(messagebox.showinfo, "Thành công", "Đã gửi câu trả lời thành công!")
+                    self._post_event(self.load_question_detail, qid)
+                    self._post_event(self.refresh_questions)
+                except Exception as e:
+                    self._post_event(messagebox.showerror, "Lỗi", str(e))
+                    self._post_event(self.status_var.set, f"Lỗi: {e}")
+
+            threading.Thread(target=worker, daemon=True).start()
+
+        btn_box = ttk.Frame(frm)
+        btn_box.pack(fill="x", pady=(8, 0))
+        ttk.Button(btn_box, text="Gửi câu trả lời", command=do_submit_answer).pack(side="right")
+        ttk.Button(btn_box, text="Đóng", command=top.destroy).pack(side="right", padx=6)
+
+    # =========================================================================
+    # UPVOTE CÂU TRẢ LỜI (TC-16)
+    # =========================================================================
+
+    def upvote_selected_answer(self) -> None:
+        token = self.token_provider()
+        if not token:
+            messagebox.showwarning("Cần đăng nhập", "Vui lòng đăng nhập để upvote câu trả lời.")
+            return
+
+        sel = self.ans_tree.selection()
+        if not sel:
+            messagebox.showinfo("Thông báo", "Vui lòng chọn một câu trả lời trong bảng để Upvote.")
+            return
+
+        ans_id = int(sel[0])
+
+        def worker():
+            try:
+                url = self._get_server_url()
+                res = request_json(url, "POST", f"/api/m05/answers/{ans_id}/upvote", token=token)
+                new_votes = res.get("so_upvote", 1)
+                self._post_event(messagebox.showinfo, "Thành công", f"Đã Upvote thành công! Tổng số vote: 👍 {new_votes}")
+                if self._selected_question:
+                    self._post_event(self.load_question_detail, self._selected_question["MaCauHoi"])
+            except ApiError as ae:
+                self._post_event(messagebox.showwarning, "Không thể Upvote", str(ae))
+            except Exception as e:
+                self._post_event(messagebox.showerror, "Lỗi", str(e))
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    # =========================================================================
+    # CHỐT ĐÁP ÁN ĐÚNG (TC-17)
+    # =========================================================================
+
+    def mark_correct_selected_answer(self) -> None:
+        token = self.token_provider()
+        if not token:
+            messagebox.showwarning("Cần đăng nhập", "Vui lòng đăng nhập để chốt đáp án đúng.")
+            return
+
+        sel = self.ans_tree.selection()
+        if not sel:
+            messagebox.showinfo("Thông báo", "Vui lòng chọn câu trả lời muốn chốt làm đáp án đúng.")
+            return
+
+        ans_id = int(sel[0])
+        qid = self._selected_question["MaCauHoi"] if self._selected_question else 0
+
+        def worker():
+            try:
+                url = self._get_server_url()
+                request_json(url, "PUT", f"/api/m05/answers/{ans_id}/correct", token=token)
+                self._post_event(messagebox.showinfo, "Đã chốt đáp án", "Đã chốt đáp án đúng thành công cho câu hỏi này!")
+                if qid:
+                    self._post_event(self.load_question_detail, qid)
+                    self._post_event(self.refresh_questions)
+            except ApiError as ae:
+                self._post_event(messagebox.showerror, "Không có quyền", str(ae))
+            except Exception as e:
+                self._post_event(messagebox.showerror, "Lỗi", str(e))
+
+        threading.Thread(target=worker, daemon=True).start()
