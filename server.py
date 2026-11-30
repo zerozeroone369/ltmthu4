@@ -7,6 +7,10 @@ Cung cấp:
   - /             : Trang Giám sát trạng thái Server (dành cho giảng viên kiểm tra link Cloud)
   - /docs         : Tài liệu API Swagger của FastAPI
 """
+import asyncio
+from contextlib import asynccontextmanager
+import json
+
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
@@ -31,9 +35,17 @@ from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Controllers.m10_controller import 
 
 load_dotenv()
 
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    manager.set_event_loop(asyncio.get_running_loop())
+    yield
+
+
 app = FastAPI(
     title="MXH Sinh Viên — Server Python (Lập trình mạng Server–Client)",
     version="1.0.0",
+    lifespan=lifespan,
 )
 
 for r in (
@@ -65,6 +77,11 @@ def _extract_ws_token(websocket: WebSocket) -> str:
     return (websocket.query_params.get("token") or "").strip()
 
 
+async def _send_ws_json(websocket: WebSocket, data: dict) -> None:
+    payload = json.dumps(data, ensure_ascii=False, default=str)
+    await websocket.send_text(payload)
+
+
 @app.websocket("/ws")
 async def websocket_endpoint(websocket: WebSocket):
     token = _extract_ws_token(websocket)
@@ -78,18 +95,23 @@ async def websocket_endpoint(websocket: WebSocket):
         await websocket.close(code=1008)
         return
 
+    manager.set_event_loop(asyncio.get_running_loop())
     await manager.connect(str(user_id), websocket)
     try:
-        await websocket.send_json({"event": "connected", "payload": {"user_id": user_id}})
+        await _send_ws_json(websocket, {"event": "connected", "payload": {"user_id": user_id}})
         while True:
             data = await websocket.receive_json()
             try:
                 msg = await handle_websocket_message(user_id, data)
-                await websocket.send_json({"event": "ack", "payload": msg})
+                await _send_ws_json(websocket, {"event": "ack", "payload": msg})
             except HTTPException as exc:
-                await websocket.send_json({"event": "error", "payload": {"detail": exc.detail}})
+                await _send_ws_json(websocket, {"event": "error", "payload": {"detail": exc.detail}})
     except WebSocketDisconnect:
-        manager.disconnect(str(user_id))
+        pass
+    except Exception:
+        pass
+    finally:
+        manager.disconnect(str(user_id), websocket)
 
 
 @app.get("/", response_class=HTMLResponse)

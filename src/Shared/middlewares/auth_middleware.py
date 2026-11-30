@@ -15,17 +15,39 @@ from src.Shared.config.db import get_conn, get_database_url
 
 load_dotenv()
 
-JWT_SECRET = os.getenv("JWT_SECRET", "dev-secret-change-in-env")
+_DEFAULT_DEV_SECRET = "dev-secret-change-in-env"
+JWT_SECRET = os.getenv("JWT_SECRET", _DEFAULT_DEV_SECRET)
 JWT_ALG = "HS256"
-JWT_EXPIRE_MINUTES = int(os.getenv("JWT_EXPIRE_MINUTES", "1440"))
+
+
+def _parse_expire_minutes(raw: str | None, default: int = 1440) -> int:
+    try:
+        val = int((raw or "").strip())
+        return val if val > 0 else default
+    except (TypeError, ValueError):
+        return default
+
+
+JWT_EXPIRE_MINUTES = _parse_expire_minutes(os.getenv("JWT_EXPIRE_MINUTES"))
 
 _REVOKED_LOCK = Lock()
 _REVOKED_TOKENS: dict[str, float] = {}
 
 
+def is_production_mode() -> bool:
+    """Return True when ENV_MODE is explicitly set to production."""
+    return os.getenv("ENV_MODE", "").strip().lower() == "production"
+
+
 def get_jwt_secret() -> str:
     """Resolve JWT secret dynamically from environment or module fallback."""
-    return os.getenv("JWT_SECRET", "") or JWT_SECRET
+    env_secret = os.getenv("JWT_SECRET", "").strip()
+    if is_production_mode():
+        secret = env_secret or ("" if JWT_SECRET == _DEFAULT_DEV_SECRET else JWT_SECRET.strip())
+        if not secret or secret == _DEFAULT_DEV_SECRET:
+            raise RuntimeError("ENV_MODE=production yêu cầu JWT_SECRET riêng, không dùng khóa mặc định.")
+        return secret
+    return env_secret or JWT_SECRET
 
 
 def _prune_revoked_locked(now_ts: float) -> None:
@@ -89,6 +111,8 @@ def create_access_token(
 def fetch_active_user_auth_state(user_id: int) -> dict | None:
     """Load current status and role from NguoiDung to enforce real-time lock/role checks."""
     if not get_database_url():
+        if is_production_mode():
+            raise RuntimeError("ENV_MODE=production yêu cầu cấu hình DATABASE_URL để xác thực người dùng.")
         return {"_db_disabled": True}
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -105,7 +129,11 @@ def fetch_active_user_auth_state(user_id: int) -> dict | None:
 def decode_and_validate_token(token: str) -> dict:
     """Decode JWT, reject revoked tokens, and validate user status against NguoiDung."""
     try:
-        payload = jwt.decode(token, get_jwt_secret(), algorithms=[JWT_ALG])
+        secret = get_jwt_secret()
+    except RuntimeError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    try:
+        payload = jwt.decode(token, secret, algorithms=[JWT_ALG])
     except Exception as exc:
         raise HTTPException(status_code=401, detail=f"Token không hợp lệ hoặc đã hết hạn: {exc}") from exc
 
@@ -121,8 +149,13 @@ def decode_and_validate_token(token: str) -> dict:
         raise HTTPException(status_code=401, detail="Phiên đăng nhập đã đăng xuất, vui lòng đăng nhập lại.")
 
     payload["user_id"] = user_id
-    state = fetch_active_user_auth_state(user_id)
+    try:
+        state = fetch_active_user_auth_state(user_id)
+    except RuntimeError as exc:
+        raise HTTPException(status_code=503, detail=str(exc)) from exc
     if state and state.get("_db_disabled"):
+        if is_production_mode():
+            raise HTTPException(status_code=503, detail="Không thể bỏ qua kiểm tra CSDL trong ENV_MODE=production.")
         return payload
     if not state or state.get("TrangThai") != "HoatDong":
         raise HTTPException(status_code=401, detail="Tài khoản không hoạt động hoặc đã bị khóa.")
@@ -136,7 +169,7 @@ def decode_and_validate_token(token: str) -> dict:
 
 def verify_token(authorization: str = Header(default="")) -> dict:
     """Extract and validate Bearer JWT from Authorization header."""
-    if not authorization.startswith("Bearer "):
+    if not authorization or authorization[:7].lower() != "bearer ":
         raise HTTPException(status_code=401, detail="Thiếu Bearer Token xác thực.")
     token = authorization[7:].strip()
     if not token:

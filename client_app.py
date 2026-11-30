@@ -2,8 +2,10 @@
 App Desktop Client (Python Tkinter — KHÔNG phải trang Web)
 Tích hợp đầy đủ 10 Module (M1–M10) kết nối tới Python Server (FastAPI + WebSocket).
 """
+import inspect
 import json
 import os
+import threading
 import tkinter as tk
 from tkinter import ttk
 import urllib.request
@@ -49,11 +51,17 @@ class MxhDesktopClient(tk.Tk):
         self.content = ttk.Notebook(self)
         self.content.pack(fill="both", expand=True, padx=6, pady=6)
 
-        self.m01 = Module01View(
-            self.content,
-            server_url=DEFAULT_SERVER,
-            on_auth_success=self._on_auth_success,
-        )
+        m01_kwargs: dict[str, object] = {
+            "server_url": DEFAULT_SERVER,
+            "on_auth_success": self._on_auth_success,
+        }
+        m01_params = inspect.signature(Module01View.__init__).parameters
+        accepts_var_kw = any(p.kind == inspect.Parameter.VAR_KEYWORD for p in m01_params.values())
+        if accepts_var_kw or "get_server_url" in m01_params:
+            m01_kwargs["get_server_url"] = self.get_server_url
+        if accepts_var_kw or "on_logout" in m01_params:
+            m01_kwargs["on_logout"] = self.on_auth_logout
+        self.m01 = Module01View(self.content, **m01_kwargs)
         self.m02 = Module02View(
             self.content,
             server_url=DEFAULT_SERVER,
@@ -120,6 +128,8 @@ class MxhDesktopClient(tk.Tk):
         self.content.add(self.m09, text="M9 Chat & TB")
         self.content.add(self.m10, text="M10 Quản trị")
 
+        self.protocol("WM_DELETE_WINDOW", self._on_close)
+
     def get_server_url(self) -> str:
         val = self.url_var.get().strip().rstrip("/")
         return val or DEFAULT_SERVER
@@ -128,21 +138,81 @@ class MxhDesktopClient(tk.Tk):
         m01 = getattr(self, "m01", None)
         return m01.get_token() if m01 is not None else ""
 
+    def _notify_session_changed(self) -> None:
+        for tab in (
+            self.m01,
+            self.m02,
+            self.m03,
+            self.m04,
+            self.m05,
+            self.m06,
+            self.m07,
+            self.m08,
+            self.m09,
+            self.m10,
+        ):
+            hook = getattr(tab, "on_session_changed", None)
+            if callable(hook):
+                try:
+                    hook()
+                except Exception:
+                    pass
+
     def _on_auth_success(self, data: dict) -> None:
         user = data.get("user") if isinstance(data, dict) else None
         if isinstance(user, dict):
             name = user.get("HoTen") or user.get("Email") or "Người dùng"
             role = user.get("VaiTro") or ""
             self.user_lbl.config(text=f"Đã đăng nhập: {name} ({role})", foreground="#15803d")
+            self._notify_session_changed()
+        else:
+            self.on_auth_logout()
+
+    def on_auth_logout(self) -> None:
+        try:
+            if self.winfo_exists():
+                self.user_lbl.config(text="Chưa đăng nhập", foreground="#1d4ed8")
+        except tk.TclError:
+            pass
+        self._notify_session_changed()
+
+    def _on_close(self) -> None:
+        m09 = getattr(self, "m09", None)
+        close_ws = getattr(m09, "close_websocket", None)
+        if callable(close_ws):
+            try:
+                close_ws()
+            except Exception:
+                pass
+        self.destroy()
 
     def check_server(self):
         url = self.get_server_url() + "/health"
-        try:
-            with urllib.request.urlopen(url, timeout=8) as resp:
-                data = json.loads(resp.read().decode("utf-8"))
-                self.status_lbl.config(text=f"Kết nối OK ({data.get('database')})", foreground="#15803d")
-        except Exception as exc:
-            self.status_lbl.config(text=f"Lỗi: {exc}", foreground="#dc2626")
+        self.status_lbl.config(text="Đang kiểm tra kết nối Server...", foreground="#64748b")
+
+        def worker() -> None:
+            try:
+                with urllib.request.urlopen(url, timeout=15) as resp:
+                    data = json.loads(resp.read().decode("utf-8"))
+                text = f"Kết nối OK ({data.get('database')})"
+                color = "#15803d"
+            except Exception as exc:
+                text = f"Lỗi: {exc}"
+                color = "#dc2626"
+
+            def apply() -> None:
+                try:
+                    if self.winfo_exists():
+                        self.status_lbl.config(text=text, foreground=color)
+                except tk.TclError:
+                    pass
+
+            try:
+                self.after(0, apply)
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
 
 if __name__ == "__main__":

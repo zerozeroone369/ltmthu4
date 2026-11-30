@@ -29,6 +29,28 @@ def query_path(base_path: str, **params: Any) -> str:
     return f"{base_path}?{urllib.parse.urlencode(filtered)}"
 
 
+def _format_error_detail(raw_detail: Any, fallback: str) -> str:
+    if isinstance(raw_detail, str) and raw_detail.strip():
+        return raw_detail.strip()
+    if isinstance(raw_detail, list):
+        parts: list[str] = []
+        for item in raw_detail:
+            if isinstance(item, dict):
+                loc = ".".join(str(part) for part in item.get("loc", []) if part != "body")
+                msg = str(item.get("msg") or "").strip()
+                if loc and msg:
+                    parts.append(f"{loc}: {msg}")
+                elif msg:
+                    parts.append(msg)
+            elif item is not None:
+                parts.append(str(item))
+        if parts:
+            return "; ".join(parts)
+    if raw_detail is not None and str(raw_detail).strip():
+        return str(raw_detail).strip()
+    return fallback
+
+
 def request_json(
     server_url: str,
     method: str,
@@ -38,7 +60,9 @@ def request_json(
     timeout: int = 12,
 ) -> Any:
     """Perform an HTTP JSON request and return the parsed JSON body."""
-    base = server_url.rstrip("/")
+    base = (server_url or "").strip().rstrip("/")
+    if not base:
+        raise ApiError("Cần nhập địa chỉ Server hợp lệ.")
     rel = path if path.startswith("/") else f"/{path}"
     url = f"{base}{rel}"
 
@@ -60,8 +84,8 @@ def request_json(
         detail = f"HTTP {exc.code}"
         try:
             body = json.loads(exc.read().decode("utf-8"))
-            if isinstance(body, dict) and body.get("detail"):
-                detail = str(body["detail"])
+            if isinstance(body, dict) and "detail" in body:
+                detail = _format_error_detail(body["detail"], detail)
         except Exception:
             pass
         raise ApiError(detail, status_code=exc.code) from exc
