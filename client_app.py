@@ -22,7 +22,7 @@ from src.Modules.M09_Chat_ThongBao_Realtime__Thai.Views.m09_view import Module09
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
 
 load_dotenv()
-DEFAULT_SERVER = os.getenv("SERVER_URL", "http://127.0.0.1:8000")
+DEFAULT_SERVER = os.getenv("SERVER_URL", "https://ltmthu4.onrender.com")
 
 
 class MxhDesktopClient(tk.Tk):
