@@ -8,10 +8,11 @@ Cung cấp:
   - /docs         : Tài liệu API Swagger của FastAPI
 """
 from dotenv import load_dotenv
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 
 from src.Shared.config.db import check_db_health
+from src.Shared.middlewares.auth_middleware import decode_and_validate_token
 from src.Shared.middlewares.realtime_helper import manager
 
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Controllers.m01_controller import router as m01_router
@@ -22,7 +23,10 @@ from src.Modules.M05_HoiDap_QA__Huy.Controllers.m05_controller import router as 
 from src.Modules.M06_NhomHoc__Bao.Controllers.m06_controller import router as m06_router
 from src.Modules.M07_Campus__Bao.Controllers.m07_controller import router as m07_router
 from src.Modules.M08_BangTin_RiengTu__Thai.Controllers.m08_controller import router as m08_router
-from src.Modules.M09_Chat_ThongBao_Realtime__Thai.Controllers.m09_controller import router as m09_router
+from src.Modules.M09_Chat_ThongBao_Realtime__Thai.Controllers.m09_controller import (
+    handle_websocket_message,
+    router as m09_router,
+)
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Controllers.m10_controller import router as m10_router
 
 load_dotenv()
@@ -54,15 +58,38 @@ def health_check():
     }
 
 
+def _extract_ws_token(websocket: WebSocket) -> str:
+    auth_header = websocket.headers.get("authorization", "")
+    if auth_header.lower().startswith("bearer "):
+        return auth_header[7:].strip()
+    return (websocket.query_params.get("token") or "").strip()
+
+
 @app.websocket("/ws")
-async def websocket_endpoint(websocket: WebSocket, user_id: str = "guest"):
-    await manager.connect(user_id, websocket)
+async def websocket_endpoint(websocket: WebSocket):
+    token = _extract_ws_token(websocket)
+    if not token:
+        await websocket.close(code=1008)
+        return
     try:
+        user = decode_and_validate_token(token)
+        user_id = int(user["user_id"])
+    except Exception:
+        await websocket.close(code=1008)
+        return
+
+    await manager.connect(str(user_id), websocket)
+    try:
+        await websocket.send_json({"event": "connected", "payload": {"user_id": user_id}})
         while True:
             data = await websocket.receive_json()
-            await websocket.send_json({"event": "ack", "received": data})
+            try:
+                msg = await handle_websocket_message(user_id, data)
+                await websocket.send_json({"event": "ack", "payload": msg})
+            except HTTPException as exc:
+                await websocket.send_json({"event": "error", "payload": {"detail": exc.detail}})
     except WebSocketDisconnect:
-        manager.disconnect(user_id)
+        manager.disconnect(str(user_id))
 
 
 @app.get("/", response_class=HTMLResponse)
