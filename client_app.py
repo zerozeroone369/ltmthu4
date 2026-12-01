@@ -1,7 +1,8 @@
 """
 App Desktop Client (Python Tkinter + CustomTkinter — KHÔNG phải trang Web).
-Giao diện Sáng tối giản kiểu Apple / Notion / Threads gồm Cổng Đăng nhập 2 vai trò
-(Sinh viên / Quản trị viên) và Workspace Sidebar sáng đồng bộ tích hợp đủ 10 Module (M1–M10).
+Thiết kế 2 không gian phân tách rõ rệt theo vai trò:
+  - Sinh viên: Workspace sáng tối giản (Threads / Notion / Apple) tối ưu học tập & kết nối.
+  - Quản trị viên: Admin Operations Console nền sidebar Midnight Slate chuyên biệt điều hành & kiểm duyệt.
 """
 from __future__ import annotations
 
@@ -41,59 +42,86 @@ from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
 load_dotenv()
 DEFAULT_SERVER = os.getenv("SERVER_URL", "https://ltmthu4.onrender.com")
 
-_NAV_GROUPS = [
+# Navigation structure for Student Workspace (Light Minimalist)
+# Tuple: (nav_id, page_key, subtab, label, subtitle)
+_STUDENT_NAV_GROUPS = [
     (
         "KHÔNG GIAN",
         [
-            ("m08", "Bảng tin", "Bảng tin học thuật và hoạt động cộng đồng"),
-            ("m03", "Bài viết & Bạn bè", "Đăng bài, tương tác và kết nối bạn học"),
-            ("m09", "Tin nhắn & Thông báo", "Trò chuyện trực tiếp và thông báo thời gian thực"),
+            ("sv_m08", "m08", None, "Bảng tin", "Bảng tin học thuật và hoạt động lớp học"),
+            ("sv_m09", "m09", None, "Tin nhắn & Thông báo", "Trò chuyện trực tiếp và thông báo thời gian thực"),
+            ("sv_m03", "m03", None, "Bài viết & Bạn bè", "Đăng bài, tương tác và kết nối bạn học"),
         ],
     ),
     (
         "HỌC TẬP",
         [
-            ("m04", "Kho tài liệu", "Tài liệu môn học, đề thi và đánh giá chất lượng"),
-            ("m05", "Hỏi đáp Q&A", "Thảo luận học thuật và bình chọn đáp án đúng"),
-            ("m06", "Nhóm học tập", "Tìm kiếm và sinh hoạt nhóm theo môn học"),
-            ("m07", "Tin tức Campus", "Sự kiện, học bổng, thực tập và câu lạc bộ"),
-            ("m02", "Cây cộng đồng", "Cấu trúc Trường → Khoa → Ngành → Khóa → Lớp"),
+            ("sv_m04", "m04", None, "Kho tài liệu", "Tài liệu môn học, đề thi và đánh giá chất lượng"),
+            ("sv_m05", "m05", None, "Hỏi đáp Q&A", "Thảo luận học thuật và bình chọn đáp án đúng"),
+            ("sv_m06", "m06", None, "Nhóm học tập", "Tìm kiếm và sinh hoạt nhóm theo môn học"),
+            ("sv_m07", "m07", None, "Tin tức Campus", "Sự kiện, học bổng, thực tập và câu lạc bộ"),
+            ("sv_m02", "m02", None, "Cây cộng đồng", "Cấu trúc Trường → Khoa → Ngành → Khóa → Lớp"),
         ],
     ),
     (
-        "TÀI KHOẢN",
+        "CÁ NHÂN",
         [
-            ("m01", "Hồ sơ & Bảo mật", "Thông tin cá nhân, lớp học và đổi mật khẩu"),
+            ("sv_m01", "m01", None, "Hồ sơ & Bảo mật", "Thông tin cá nhân, lớp học và đổi mật khẩu"),
         ],
     ),
 ]
 
-_ADMIN_NAV_ITEMS = [
-    ("m10", "Quản trị & Kiểm duyệt", "Quản lý tài khoản và xử lý báo cáo vi phạm"),
+# Navigation structure for Admin Operations Console (Dark Midnight Slate)
+_ADMIN_NAV_GROUPS = [
+    (
+        "ĐIỀU HÀNH HỆ THỐNG",
+        [
+            ("adm_reports", "m10", "reports", "Kiểm duyệt Vi phạm", "Xử lý đơn báo cáo, ẩn/xóa nội dung và khóa vi phạm"),
+            ("adm_users", "m10", "users", "Quản lý Tài khoản", "Quản trị danh sách sinh viên, khóa/mở và cấp quyền Admin"),
+            ("adm_m02", "m02", "admin", "Cộng đồng 5 cấp", "Tạo, sửa và quản trị cây Trường → Khoa → Ngành → Lớp"),
+            ("adm_m07", "m07", "admin", "Quản trị Tin Campus", "Đăng thông báo toàn trường và ủy quyền chuyên mục"),
+        ],
+    ),
+    (
+        "GIÁM SÁT NỘI DUNG",
+        [
+            ("adm_m08", "m08", None, "Bảng tin toàn trường", "Theo dõi dòng bài viết trên toàn bộ cộng đồng"),
+            ("adm_m04", "m04", None, "Kho tài liệu", "Giám sát học liệu và môn học chia sẻ"),
+            ("adm_m05", "m05", None, "Diễn đàn Hỏi đáp", "Theo dõi câu hỏi và thảo luận học thuật"),
+            ("adm_m06", "m06", None, "Nhóm học tập", "Theo dõi các nhóm học tập đang hoạt động"),
+            ("adm_m09", "m09", None, "Tin nhắn & Thông báo", "Thông báo hệ thống và trao đổi trực tiếp"),
+            ("adm_m01", "m01", None, "Tài khoản Quản trị", "Thông tin cá nhân và bảo mật phiên Admin"),
+        ],
+    ),
 ]
 
 
 class MxhDesktopClient(ctk.CTk):
-    """Cửa sổ chính StudentLife Desktop Client theo phong cách Apple / Notion tối giản."""
+    """Cửa sổ chính StudentLife Desktop Client với 2 không gian Sinh viên / Quản trị viên tách biệt."""
 
     def __init__(self):
         super().__init__()
         self.title("StudentLife — Mạng Xã Hội Sinh Viên")
-        self.geometry("1260x800")
-        self.minsize(980, 650)
+        self.geometry("1280x820")
+        self.minsize(1000, 660)
         apply_social_theme(self)
 
         self.url_var = tk.StringVar(value=DEFAULT_SERVER)
         self.status_lbl = ttk.Label(self, text="Chưa kiểm tra")  # compatibility ref
         self._active_key = "m08"
+        self._active_nav_id = "sv_m08"
         self._current_role = "SinhVien"
         self._current_portal = "student"
         self._access_token = ""
         self._current_user: dict | None = None
         self._modules_mounted = False
+        self._conn_state: tuple[str, bool | None] = ("Server OK", True)
+
         self._pages: dict[str, tk.Widget] = {}
-        self._nav_buttons: dict[str, FlatButton] = {}
-        self._page_titles: dict[str, tuple[str, str]] = {}
+        self._student_nav_entries: dict[str, tuple[FlatButton, ctk.CTkFrame, str, str | None]] = {}
+        self._admin_nav_entries: dict[str, tuple[FlatButton, ctk.CTkFrame, str, str | None]] = {}
+        self._nav_titles: dict[str, tuple[str, str]] = {}
+        self._page_default_titles: dict[str, tuple[str, str]] = {}
 
         self.auth_gate = AuthGateFrame(
             self,
@@ -121,40 +149,55 @@ class MxhDesktopClient(ctk.CTk):
         super().destroy()
 
     def _build_workspace(self) -> None:
-        # Full-height Unified Light Sidebar (Apple / Notion layout)
-        sidebar_wrap = ctk.CTkFrame(self.workspace, fg_color=PALETTE["bg_sidebar"], width=242, corner_radius=0)
-        sidebar_wrap.pack(side="left", fill="y")
-        sidebar_wrap.pack_propagate(False)
+        # Full-height Role-Adaptive Sidebar (Light for Student / Dark Midnight Slate for Admin)
+        self.sidebar_wrap = ctk.CTkFrame(self.workspace, fg_color=PALETTE["bg_sidebar"], width=252, corner_radius=0)
+        self.sidebar_wrap.pack(side="left", fill="y")
+        self.sidebar_wrap.pack_propagate(False)
 
-        # Crisp 1px vertical hairline separating sidebar from main canvas
-        ctk.CTkFrame(sidebar_wrap, fg_color=PALETTE["border"], width=1, corner_radius=0).pack(side="right", fill="y")
+        self.sidebar_divider = ctk.CTkFrame(self.sidebar_wrap, fg_color=PALETTE["border"], width=1, corner_radius=0)
+        self.sidebar_divider.pack(side="right", fill="y")
 
-        sidebar_body = ctk.CTkFrame(sidebar_wrap, fg_color="transparent")
+        sidebar_body = ctk.CTkFrame(self.sidebar_wrap, fg_color="transparent")
         sidebar_body.pack(side="left", fill="both", expand=True, padx=12, pady=16)
 
         # Workspace Brand Header
         brand = ctk.CTkFrame(sidebar_body, fg_color="transparent")
         brand.pack(fill="x", padx=6, pady=(0, 14))
-        mark = ctk.CTkFrame(brand, fg_color=PALETTE["primary"], corner_radius=8, width=28, height=28)
-        mark.pack(side="left")
-        mark.pack_propagate(False)
-        ctk.CTkLabel(mark, text="SL", font=ui_font(11, "bold"), text_color="#FFFFFF").pack(expand=True)
-        ctk.CTkLabel(
+        self.ws_brand_mark = ctk.CTkFrame(brand, fg_color=PALETTE["primary"], corner_radius=8, width=30, height=30)
+        self.ws_brand_mark.pack(side="left")
+        self.ws_brand_mark.pack_propagate(False)
+        ctk.CTkLabel(self.ws_brand_mark, text="SL", font=ui_font(11, "bold"), text_color="#FFFFFF").pack(expand=True)
+
+        self.ws_brand_title = ctk.CTkLabel(
             brand,
             text="StudentLife",
             font=ui_font(15, "bold"),
             text_color=PALETTE["text_main"],
-        ).pack(side="left", padx=(9, 0))
+        )
+        self.ws_brand_title.pack(side="left", padx=(9, 0))
 
-        # Navigation List
+        self.ws_role_pill = ctk.CTkLabel(
+            brand,
+            text="SINH VIÊN",
+            font=ui_font(9, "bold"),
+            fg_color=PALETTE["student_soft"],
+            text_color=PALETTE["student_text"],
+            corner_radius=999,
+            padx=8,
+            pady=2,
+        )
+        self.ws_role_pill.pack(side="right")
+
+        # Navigation Container holding dedicated Student tree vs Admin tree
         self.sidebar = ctk.CTkFrame(sidebar_body, fg_color="transparent")
         self.sidebar.pack(fill="both", expand=True)
         self._build_sidebar_items()
 
         # Bottom Sidebar Footer (User Card + Server Status + Logout)
-        ctk.CTkFrame(sidebar_body, fg_color=PALETTE["border"], height=1).pack(fill="x", pady=(10, 10))
+        self.footer_sep = ctk.CTkFrame(sidebar_body, fg_color=PALETTE["border"], height=1)
+        self.footer_sep.pack(fill="x", pady=(8, 10))
 
-        user_card = ctk.CTkFrame(
+        self.user_card = ctk.CTkFrame(
             sidebar_body,
             fg_color="#FFFFFF",
             corner_radius=10,
@@ -162,8 +205,8 @@ class MxhDesktopClient(ctk.CTk):
             border_color=PALETTE["border"],
             cursor="hand2",
         )
-        user_card.pack(fill="x", pady=(0, 8))
-        user_inner = ctk.CTkFrame(user_card, fg_color="transparent")
+        self.user_card.pack(fill="x", pady=(0, 8))
+        user_inner = ctk.CTkFrame(self.user_card, fg_color="transparent")
         user_inner.pack(fill="x", padx=9, pady=8)
 
         self.avatar_lbl = ctk.CTkLabel(
@@ -173,8 +216,8 @@ class MxhDesktopClient(ctk.CTk):
             text_color="#FFFFFF",
             font=ui_font(11, "bold"),
             corner_radius=999,
-            width=30,
-            height=30,
+            width=32,
+            height=32,
         )
         self.avatar_lbl.pack(side="left", padx=(0, 9))
 
@@ -197,7 +240,7 @@ class MxhDesktopClient(ctk.CTk):
         )
         self.user_role_sub.pack(fill="x")
 
-        for w in (user_card, user_inner, self.avatar_lbl, user_meta, self.user_lbl, self.user_role_sub):
+        for w in (self.user_card, user_inner, self.avatar_lbl, user_meta, self.user_lbl, self.user_role_sub):
             w.bind("<Button-1>", lambda _e: self._select_page("m01"))
 
         foot_row = ctk.CTkFrame(sidebar_body, fg_color="transparent")
@@ -214,7 +257,7 @@ class MxhDesktopClient(ctk.CTk):
         self.ws_conn_badge.pack(side="left", padx=(4, 0))
         self.ws_conn_badge.bind("<Button-1>", lambda _e: self._open_server_settings())
 
-        ctk.CTkButton(
+        self.logout_btn = ctk.CTkButton(
             foot_row,
             text="Đăng xuất",
             command=self._handle_topbar_logout,
@@ -224,19 +267,24 @@ class MxhDesktopClient(ctk.CTk):
             font=ui_font(11, "bold"),
             corner_radius=7,
             height=26,
-            width=74,
-        ).pack(side="right")
+            width=76,
+        )
+        self.logout_btn.pack(side="right")
 
-        # RIGHT: Main White Stage
+        # RIGHT: Main Stage
         main_stage = ctk.CTkFrame(self.workspace, fg_color=PALETTE["bg_app"], corner_radius=0)
         main_stage.pack(side="left", fill="both", expand=True)
 
-        # Slim Minimal Topbar
-        topbar = ctk.CTkFrame(main_stage, fg_color=PALETTE["bg_app"], height=56, corner_radius=0)
-        topbar.pack(fill="x")
-        topbar.pack_propagate(False)
+        # Top role accent hairline (2px — Indigo for Student, Cobalt Blue for Admin)
+        self.role_accent_strip = ctk.CTkFrame(main_stage, fg_color=PALETTE["bg_app"], height=2, corner_radius=0)
+        self.role_accent_strip.pack(fill="x")
 
-        topbar_inner = ctk.CTkFrame(topbar, fg_color="transparent")
+        # Slim Minimal Topbar
+        self.topbar = ctk.CTkFrame(main_stage, fg_color=PALETTE["bg_app"], height=58, corner_radius=0)
+        self.topbar.pack(fill="x")
+        self.topbar.pack_propagate(False)
+
+        topbar_inner = ctk.CTkFrame(self.topbar, fg_color="transparent")
         topbar_inner.pack(fill="both", expand=True, padx=22)
 
         title_wrap = ctk.CTkFrame(topbar_inner, fg_color="transparent")
@@ -262,14 +310,29 @@ class MxhDesktopClient(ctk.CTk):
         self.context_pill = ctk.CTkLabel(
             right_controls,
             text="Không gian Sinh viên",
-            fg_color=PALETTE["bg_subtle"],
-            text_color=PALETTE["text_muted"],
+            fg_color=PALETTE["student_soft"],
+            text_color=PALETTE["student_text"],
             font=ui_font(11, "bold"),
             corner_radius=999,
             padx=12,
             pady=4,
         )
         self.context_pill.pack(side="left", padx=(0, 8))
+
+        # Role-specific Quick Action Button (+ Đăng bài for Student / Làm mới Admin for Admin)
+        self.quick_action_btn = FlatButton(
+            right_controls,
+            "+ Đăng bài",
+            self._handle_quick_action,
+            bg=PALETTE["primary"],
+            hover_bg=PALETTE["primary_hover"],
+            fg="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=999,
+            height=30,
+            width=96,
+        )
+        self.quick_action_btn.pack(side="left", padx=(0, 8))
 
         self.notif_btn = FlatButton(
             right_controls,
@@ -292,48 +355,177 @@ class MxhDesktopClient(ctk.CTk):
         self.content.pack(fill="both", expand=True)
 
     def _build_sidebar_items(self) -> None:
-        self.admin_section = ctk.CTkFrame(self.sidebar, fg_color="transparent")
-        ctk.CTkLabel(
-            self.admin_section,
-            text="QUẢN TRỊ",
-            font=ui_font(10, "bold"),
-            text_color=PALETTE["admin"],
-            anchor="w",
-        ).pack(anchor="w", padx=10, pady=(2, 4))
-        for key, label, subtitle in _ADMIN_NAV_ITEMS:
-            self._add_nav_button(self.admin_section, key, label, subtitle)
-
-        self._first_nav_header = None
-        for idx, (section_title, items) in enumerate(_NAV_GROUPS):
-            hdr = ctk.CTkLabel(
-                self.sidebar,
+        # 1. Student Navigation Tree (Light Minimalist)
+        self.student_nav_frame = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        for idx, (section_title, items) in enumerate(_STUDENT_NAV_GROUPS):
+            ctk.CTkLabel(
+                self.student_nav_frame,
                 text=section_title,
                 font=ui_font(10, "bold"),
                 text_color=PALETTE["text_light"],
                 anchor="w",
-            )
-            hdr.pack(anchor="w", padx=10, pady=(4 if idx == 0 else 12, 4))
-            if self._first_nav_header is None:
-                self._first_nav_header = hdr
-            for key, label, subtitle in items:
-                self._add_nav_button(self.sidebar, key, label, subtitle)
+            ).pack(anchor="w", padx=10, pady=(2 if idx == 0 else 11, 3))
+            for nav_id, page_key, subtab, label, subtitle in items:
+                self._add_nav_row(
+                    self.student_nav_frame,
+                    nav_id=nav_id,
+                    page_key=page_key,
+                    subtab=subtab,
+                    label=label,
+                    subtitle=subtitle,
+                    is_admin_theme=False,
+                )
 
-    def _add_nav_button(self, parent, key: str, label: str, subtitle: str) -> None:
+        # 2. Admin Operations Navigation Tree (Dark Midnight Slate)
+        self.admin_section = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        for idx, (section_title, items) in enumerate(_ADMIN_NAV_GROUPS):
+            ctk.CTkLabel(
+                self.admin_section,
+                text=section_title,
+                font=ui_font(10, "bold"),
+                text_color="#60A5FA" if idx == 0 else PALETTE["admin_text_dim"],
+                anchor="w",
+            ).pack(anchor="w", padx=10, pady=(2 if idx == 0 else 10, 3))
+            for nav_id, page_key, subtab, label, subtitle in items:
+                self._add_nav_row(
+                    self.admin_section,
+                    nav_id=nav_id,
+                    page_key=page_key,
+                    subtab=subtab,
+                    label=label,
+                    subtitle=subtitle,
+                    is_admin_theme=True,
+                )
+
+        # Default visible tree before login
+        self.student_nav_frame.pack(fill="both", expand=True)
+
+    def _add_nav_row(
+        self,
+        parent,
+        *,
+        nav_id: str,
+        page_key: str,
+        subtab: str | None,
+        label: str,
+        subtitle: str,
+        is_admin_theme: bool,
+    ) -> None:
+        row = ctk.CTkFrame(parent, fg_color="transparent")
+        row.pack(fill="x", pady=1)
+
+        indicator = ctk.CTkFrame(row, fg_color="transparent", width=3, height=20, corner_radius=2)
+        indicator.pack(side="left", padx=(2, 5), pady=5)
+
         btn = FlatButton(
-            parent,
-            f"  {label}",
-            lambda k=key: self._select_page(k),
+            row,
+            f" {label}",
+            lambda nid=nav_id, pk=page_key, st=subtab: self._select_page(pk, nav_id=nid, subtab=st),
             bg="transparent",
-            hover_bg=PALETTE["bg_sidebar_hover"],
-            fg=PALETTE["text_muted"],
+            hover_bg=PALETTE["admin_sidebar_hover"] if is_admin_theme else PALETTE["bg_sidebar_hover"],
+            fg=PALETTE["admin_text_muted"] if is_admin_theme else PALETTE["text_muted"],
             font=ui_font(13, "normal"),
             anchor="w",
             corner_radius=8,
-            height=34,
+            height=32,
         )
-        btn.pack(fill="x", pady=1)
-        self._nav_buttons[key] = btn
-        self._page_titles[key] = (label, subtitle)
+        btn.pack(side="left", fill="x", expand=True)
+
+        registry = self._admin_nav_entries if is_admin_theme else self._student_nav_entries
+        registry[nav_id] = (btn, indicator, page_key, subtab)
+        self._nav_titles[nav_id] = (label, subtitle)
+        if page_key not in self._page_default_titles or not is_admin_theme:
+            self._page_default_titles[page_key] = (label, subtitle)
+
+    def _is_admin_workspace(self) -> bool:
+        return self._current_role == "QuanTriVien"
+
+    def _apply_workspace_chrome(self, is_admin: bool) -> None:
+        """Switch full workspace chrome cleanly between Light Student and Midnight Admin."""
+        if is_admin:
+            self.title("StudentLife Admin — Trung tâm Quản trị & Kiểm duyệt")
+            self.sidebar_wrap.configure(fg_color=PALETTE["admin_sidebar"])
+            self.sidebar_divider.configure(fg_color=PALETTE["admin_sidebar_border"])
+            self.ws_brand_mark.configure(fg_color=PALETTE["admin_accent"])
+            self.ws_brand_title.configure(text_color=PALETTE["admin_text"])
+            self.ws_role_pill.configure(text="ADMIN", fg_color="#1E3A8A", text_color="#BFDBFE")
+            self.footer_sep.configure(fg_color=PALETTE["admin_sidebar_border"])
+            self.user_card.configure(
+                fg_color=PALETTE["admin_sidebar_card"],
+                border_color="#334155",
+            )
+            self.user_lbl.configure(text_color=PALETTE["admin_text"])
+            self.user_role_sub.configure(text_color="#93C5FD")
+            self.logout_btn.configure(
+                hover_color="#450A0A",
+                text_color=PALETTE["admin_text_muted"],
+            )
+            self.role_accent_strip.configure(fg_color=PALETTE["admin_accent"])
+            self.topbar.configure(fg_color=PALETTE["admin_topbar"])
+            self.quick_action_btn.set_text("Làm mới Admin")
+            self.quick_action_btn.configure_style(
+                bg=PALETTE["admin"],
+                hover_bg=PALETTE["admin_hover"],
+                fg="#FFFFFF",
+            )
+            self.student_nav_frame.pack_forget()
+            self.admin_section.pack(fill="both", expand=True)
+        else:
+            self.title("StudentLife — Không gian Sinh viên")
+            self.sidebar_wrap.configure(fg_color=PALETTE["bg_sidebar"])
+            self.sidebar_divider.configure(fg_color=PALETTE["border"])
+            self.ws_brand_mark.configure(fg_color=PALETTE["primary"])
+            self.ws_brand_title.configure(text_color=PALETTE["text_main"])
+            self.ws_role_pill.configure(
+                text="SINH VIÊN",
+                fg_color=PALETTE["student_soft"],
+                text_color=PALETTE["student_text"],
+            )
+            self.footer_sep.configure(fg_color=PALETTE["border"])
+            self.user_card.configure(fg_color="#FFFFFF", border_color=PALETTE["border"])
+            self.user_lbl.configure(text_color=PALETTE["text_main"])
+            self.user_role_sub.configure(text_color=PALETTE["text_light"])
+            self.logout_btn.configure(
+                hover_color=PALETTE["danger_bg"],
+                text_color=PALETTE["text_muted"],
+            )
+            self.role_accent_strip.configure(fg_color=PALETTE["bg_app"])
+            self.topbar.configure(fg_color=PALETTE["bg_app"])
+            self.quick_action_btn.set_text("+ Đăng bài")
+            self.quick_action_btn.configure_style(
+                bg=PALETTE["student_accent"],
+                hover_bg=PALETTE["accent_hover"],
+                fg="#FFFFFF",
+            )
+            self.admin_section.pack_forget()
+            self.student_nav_frame.pack(fill="both", expand=True)
+        self._apply_ws_conn_badge(*self._conn_state)
+
+    def _apply_ws_conn_badge(self, badge_txt: str, ok: bool | None) -> None:
+        self._conn_state = (badge_txt, ok)
+        is_admin = self._is_admin_workspace()
+        if ok is True:
+            color = "#4ADE80" if is_admin else PALETTE["success"]
+        elif ok is False:
+            color = "#F87171" if is_admin else PALETTE["danger"]
+        else:
+            color = PALETTE["admin_text_muted"] if is_admin else PALETTE["text_muted"]
+        self.ws_conn_badge.configure(text=f"● {badge_txt}", text_color=color)
+
+    def _handle_quick_action(self) -> None:
+        if not self._modules_mounted:
+            return
+        if self._is_admin_workspace():
+            self._select_page("m10", nav_id="adm_reports", subtab="reports")
+            try:
+                self.m10.refresh_all()
+            except Exception:
+                pass
+        else:
+            self._select_page("m08", nav_id="sv_m08")
+            focus_fn = getattr(self.m08, "focus_composer", None)
+            if callable(focus_fn):
+                focus_fn()
 
     @staticmethod
     def _filter_supported_kwargs(cls, kwargs: dict[str, object]) -> dict[str, object]:
@@ -563,44 +755,103 @@ class MxhDesktopClient(ctk.CTk):
             except Exception:
                 pass
 
-    def _select_page(self, key: str) -> None:
+    def _resolve_nav_id(self, key: str, requested_nav_id: str | None, subtab: str | None) -> str:
+        is_admin = self._is_admin_workspace()
+        registry = self._admin_nav_entries if is_admin else self._student_nav_entries
+        if requested_nav_id and requested_nav_id in registry:
+            return requested_nav_id
+        for nid, (_btn, _ind, pkey, st) in registry.items():
+            if pkey == key and (subtab is None or st == subtab):
+                return nid
+        for nid, (_btn, _ind, pkey, _st) in registry.items():
+            if pkey == key:
+                return nid
+        return requested_nav_id or ""
+
+    def _select_page(self, key: str, *, nav_id: str | None = None, subtab: str | None = None) -> None:
         if not self._modules_mounted or key not in self._pages:
             return
         if key == "m10" and self._current_role != "QuanTriVien":
             return
         self._active_key = key
+        is_admin = self._is_admin_workspace()
+        resolved_nav = self._resolve_nav_id(key, nav_id, subtab)
+        self._active_nav_id = resolved_nav
+
         for page_key, widget in self._pages.items():
             if page_key == key:
                 widget.pack(fill="both", expand=True)
             else:
                 widget.pack_forget()
 
-        for btn_key, btn in self._nav_buttons.items():
-            if btn_key == key:
-                if btn_key == "m10":
-                    btn.configure_style(bg=PALETTE["admin"], hover_bg=PALETTE["admin_hover"], fg="#FFFFFF")
+        # Highlight active item in Student or Admin sidebar
+        registry = self._admin_nav_entries if is_admin else self._student_nav_entries
+        for nid, (btn, indicator, _pk, _st) in registry.items():
+            if nid == resolved_nav:
+                if is_admin:
+                    btn.configure_style(
+                        bg=PALETTE["admin_sidebar_active"],
+                        hover_bg=PALETTE["admin_sidebar_active"],
+                        fg=PALETTE["admin_text"],
+                    )
+                    indicator.configure(fg_color=PALETTE["admin_accent"])
                 else:
-                    btn.configure_style(bg=PALETTE["bg_sidebar_active"], hover_bg=PALETTE["bg_sidebar_active"], fg=PALETTE["text_main"])
+                    btn.configure_style(
+                        bg=PALETTE["bg_sidebar_active"],
+                        hover_bg=PALETTE["bg_sidebar_active"],
+                        fg=PALETTE["text_main"],
+                    )
+                    indicator.configure(fg_color=PALETTE["student_accent"])
                 btn.configure(font=ui_font(13, "bold"))
             else:
-                btn.configure_style(bg="transparent", hover_bg=PALETTE["bg_sidebar_hover"], fg=PALETTE["text_muted"])
+                if is_admin:
+                    btn.configure_style(
+                        bg="transparent",
+                        hover_bg=PALETTE["admin_sidebar_hover"],
+                        fg=PALETTE["admin_text_muted"],
+                    )
+                else:
+                    btn.configure_style(
+                        bg="transparent",
+                        hover_bg=PALETTE["bg_sidebar_hover"],
+                        fg=PALETTE["text_muted"],
+                    )
+                indicator.configure(fg_color="transparent")
                 btn.configure(font=ui_font(13, "normal"))
 
-        title, subtitle = self._page_titles.get(key, ("StudentLife", ""))
+        title, subtitle = self._nav_titles.get(
+            resolved_nav,
+            self._page_default_titles.get(key, ("StudentLife", "")),
+        )
         self.page_title_lbl.configure(text=title)
         self.page_sub_lbl.configure(text=subtitle)
 
-        if key == "m01" and self.get_token():
+        # Deep-link into specific sub-views cleanly
+        if key == "m10":
+            selector = getattr(self.m10, "select_tab", None)
+            if callable(selector) and subtab in {"users", "reports", "m02", "m07"}:
+                try:
+                    selector(subtab)
+                except Exception:
+                    pass
+        elif key == "m01" and self.get_token():
             try:
                 self.m01.notebook.select(self.m01.profile_tab)
             except Exception:
                 pass
-        elif key == "m02" and self._current_role == "QuanTriVien":
+        elif key == "m02" and is_admin:
             try:
                 self.m02.notebook.select(self.m02.admin_tab)
                 self.m02.load_admin_list()
             except Exception:
                 pass
+        elif key == "m07" and is_admin:
+            show_sec = getattr(self.m07, "show_section", None)
+            if callable(show_sec):
+                try:
+                    show_sec("admin")
+                except Exception:
+                    pass
 
     def _sync_topbar_user(self, user: dict | None) -> None:
         if not isinstance(user, dict):
@@ -609,23 +860,35 @@ class MxhDesktopClient(ctk.CTk):
         name = user.get("HoTen") or user.get("Email") or "Người dùng"
         role = user.get("VaiTro") or "SinhVien"
         self._current_role = role
-        initials = "".join(part[0] for part in name.split()[:2]).upper() or "SV"
+        initials = "".join(part[0] for part in name.split()[:2]).upper() or ("AD" if role == "QuanTriVien" else "SV")
         self.avatar_lbl.configure(
             text=initials,
-            fg_color=PALETTE["admin"] if role == "QuanTriVien" else PALETTE["primary"],
+            fg_color=PALETTE["admin_accent"] if role == "QuanTriVien" else PALETTE["student_accent"],
         )
-        role_text = "Quản trị viên" if role == "QuanTriVien" else "Sinh viên"
+        role_text = "Quản trị viên hệ thống" if role == "QuanTriVien" else "Sinh viên"
         self.user_lbl.configure(text=name)
         self.user_role_sub.configure(text=role_text)
 
         chain = user.get("community_chain") or []
-        if role == "QuanTriVien" and self._current_portal == "admin":
-            self.context_pill.configure(text="Cổng Quản trị", fg_color=PALETTE["admin_soft"], text_color=PALETTE["admin"])
+        if role == "QuanTriVien":
+            self.context_pill.configure(
+                text="● Cổng Quản trị",
+                fg_color=PALETTE["admin"],
+                text_color="#F8FAFC",
+            )
         elif chain:
             lop_name = chain[-1].get("TenCongDong", "")
-            self.context_pill.configure(text=lop_name, fg_color=PALETTE["bg_subtle"], text_color=PALETTE["text_muted"])
+            self.context_pill.configure(
+                text=lop_name,
+                fg_color=PALETTE["student_soft"],
+                text_color=PALETTE["student_text"],
+            )
         else:
-            self.context_pill.configure(text="Sinh viên", fg_color=PALETTE["bg_subtle"], text_color=PALETTE["text_muted"])
+            self.context_pill.configure(
+                text="Không gian Sinh viên",
+                fg_color=PALETTE["student_soft"],
+                text_color=PALETTE["student_text"],
+            )
 
     def _handle_gate_authenticated(self, data: dict, portal_mode: str) -> None:
         self._access_token = data.get("access_token", "")
@@ -646,21 +909,14 @@ class MxhDesktopClient(ctk.CTk):
         if data.get("access_token"):
             self._access_token = data["access_token"]
         self._ensure_modules_mounted()
-        if preferred_page == "m10":
+        role = user.get("VaiTro") or "SinhVien"
+        if preferred_page == "m10" or role == "QuanTriVien":
             self._current_portal = "admin"
         elif preferred_page == "m08":
             self._current_portal = "student"
 
         self._sync_topbar_user(user)
-        role = user.get("VaiTro") or "SinhVien"
-
-        if role == "QuanTriVien":
-            pack_kwargs = {"fill": "x", "pady": (0, 8)}
-            if self._first_nav_header is not None:
-                pack_kwargs["before"] = self._first_nav_header
-            self.admin_section.pack(**pack_kwargs)
-        else:
-            self.admin_section.pack_forget()
+        self._apply_workspace_chrome(role == "QuanTriVien")
 
         self.auth_gate.pack_forget()
         self.workspace.pack(fill="both", expand=True)
@@ -668,7 +924,8 @@ class MxhDesktopClient(ctk.CTk):
         target_page = preferred_page or ("m10" if role == "QuanTriVien" else "m08")
         if target_page == "m10" and role != "QuanTriVien":
             target_page = "m08"
-        self._select_page(target_page)
+        default_subtab = "reports" if target_page == "m10" else None
+        self._select_page(target_page, subtab=default_subtab)
         self._notify_session_changed()
 
     def _notify_session_changed(self) -> None:
@@ -713,6 +970,8 @@ class MxhDesktopClient(ctk.CTk):
         self._update_notification_badge(0)
         try:
             if self.winfo_exists():
+                self.title("StudentLife — Mạng Xã Hội Sinh Viên")
+                self._apply_workspace_chrome(False)
                 self.user_lbl.configure(text="Chưa đăng nhập")
                 self.user_role_sub.configure(text="Tài khoản cá nhân")
                 self.workspace.pack_forget()
@@ -753,10 +1012,7 @@ class MxhDesktopClient(ctk.CTk):
             if self.winfo_exists():
                 self.status_lbl.config(text=compat_txt)
                 self.auth_gate.set_connection_badge(badge_txt, ok)
-                self.ws_conn_badge.configure(
-                    text=f"● {badge_txt}",
-                    text_color=PALETTE["success"] if ok else PALETTE["danger"],
-                )
+                self._apply_ws_conn_badge(badge_txt, ok)
 
         run_async_tk(self, worker, apply)
 

@@ -99,7 +99,7 @@ for r in (
 MODULES_SUMMARY = [{"id": "M1", "code": "m01", "name": "Tài khoản, Hồ sơ & Quên mật khẩu (OTP)", "owner": "Nguyễn Ngô Tú Anh", "tables": ["NguoiDung"]}, {"id": "M2", "code": "m02", "name": "Cây Cộng đồng 5 Cấp (Trường → Lớp)", "owner": "Duy", "tables": ["CongDong"]}, {"id": "M3", "code": "m03", "name": "Bài viết, Tương tác & Kết bạn", "owner": "Duy", "tables": ["BaiViet", "BinhLuan", "TuongTac", "KetBan"]}, {"id": "M4", "code": "m04", "name": "Tài liệu Học tập & Truyền tệp", "owner": "Huy", "tables": ["MonHoc", "TaiLieu", "DanhGiaTaiLieu"]}, {"id": "M5", "code": "m05", "name": "Hỏi đáp Học thuật (Q&A & Upvote)", "owner": "Huy", "tables": ["CauHoi", "CauTraLoi", "BinhChonCauTraLoi"]}, {"id": "M6", "code": "m06", "name": "Nhóm học Tập (Study Groups)", "owner": "Bảo", "tables": ["NhomHoc", "ThanhVienNhom"]}, {"id": "M7", "code": "m07", "name": "Campus (Tin tức, Học bổng, Sự kiện)", "owner": "Bảo", "tables": ["TinTruong"]}, {"id": "M8", "code": "m08", "name": "Khung Tkinter Chung, Bảng tin & Riêng tư", "owner": "Thái", "tables": ["NguoiDung", "KetBan"]}, {"id": "M9", "code": "m09", "name": "Nhắn tin Realtime & Thông báo", "owner": "Thái", "tables": ["TinNhan", "ThongBao"]}, {"id": "M10", "code": "m10", "name": "Quản trị Hệ thống & Kiểm duyệt (Admin)", "owner": "Nguyễn Ngô Tú Anh", "tables": ["BaoCaoViPham", "NguoiDung"]}]
 
 
-@app.get("/health")
+@app.api_route("/health", methods=["GET", "HEAD"])
 def health_check():
     db_info = check_db_health()
     return {

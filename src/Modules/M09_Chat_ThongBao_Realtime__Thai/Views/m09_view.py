@@ -353,14 +353,14 @@ class Module09View(ttk.Frame):
         self.chat_text.tag_configure(
             "me_bubble",
             justify="right",
-            background="#18181B",
+            background=PALETTE["student_accent"],
             foreground="#FFFFFF",
             font=(UI_FONT, 11),
             lmargin1=160,
             lmargin2=160,
             rmargin=8,
-            spacing1=5,
-            spacing3=7,
+            spacing1=6,
+            spacing3=8,
         )
         self.chat_text.tag_configure(
             "other_meta",
@@ -373,14 +373,14 @@ class Module09View(ttk.Frame):
         self.chat_text.tag_configure(
             "other_bubble",
             justify="left",
-            background="#F4F4F5",
-            foreground="#111113",
+            background="#F1F5F9",
+            foreground="#0F172A",
             font=(UI_FONT, 11),
             lmargin1=8,
             lmargin2=8,
             rmargin=160,
-            spacing1=5,
-            spacing3=7,
+            spacing1=6,
+            spacing3=8,
         )
         self.chat_text.tag_configure(
             "system_msg",

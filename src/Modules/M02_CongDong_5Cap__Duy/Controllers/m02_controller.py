@@ -132,5 +132,8 @@ def admin_delete_community(
     community_id: int,
     _admin: AdminUser,
     cascade: bool = Query(default=False),
+    hard: bool = Query(default=False),
 ):
+    if hard:
+        return service.admin_hard_delete_community(community_id)
     return service.admin_deactivate_community(community_id, cascade=cascade)

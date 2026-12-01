@@ -593,7 +593,7 @@ class Module08View(ttk.Frame):
         rail.pack(side="right", fill="y", padx=(18, 0))
         rail.pack_propagate(False)
 
-        # RIGHT RAIL: Quiet Community Context + Quick Shortcuts
+        # RIGHT RAIL: Role-Adaptive Context Card (Light Indigo for Student / Dark Slate for Admin)
         self._rail_class_card = ctk.CTkFrame(
             rail,
             fg_color="#FFFFFF",
@@ -603,10 +603,25 @@ class Module08View(ttk.Frame):
         )
         self._rail_class_card.pack(fill="x", pady=(0, 12))
         rc_in = ctk.CTkFrame(self._rail_class_card, fg_color="transparent")
-        rc_in.pack(fill="x", padx=14, pady=12)
-        ctk.CTkLabel(rc_in, text="Cộng đồng của bạn", font=ui_font(12, "bold"), text_color=PALETTE["text_main"]).pack(
-            anchor="w", pady=(0, 6)
+        rc_in.pack(fill="x", padx=14, pady=14)
+        self.rail_role_pill = ctk.CTkLabel(
+            rc_in,
+            text="KHÔNG GIAN LỚP HỌC",
+            font=ui_font(9, "bold"),
+            fg_color=PALETTE["student_soft"],
+            text_color=PALETTE["student_text"],
+            corner_radius=999,
+            padx=9,
+            pady=2,
         )
+        self.rail_role_pill.pack(anchor="w", pady=(0, 8))
+        self.rail_title_lbl = ctk.CTkLabel(
+            rc_in,
+            text="Cộng đồng của bạn",
+            font=ui_font(13, "bold"),
+            text_color=PALETTE["text_main"],
+        )
+        self.rail_title_lbl.pack(anchor="w", pady=(0, 6))
         self.rail_chain_lbl = ctk.CTkLabel(
             rc_in,
             text="Đang đồng bộ thông tin lớp...",
@@ -617,6 +632,17 @@ class Module08View(ttk.Frame):
             anchor="w",
         )
         self.rail_chain_lbl.pack(fill="x")
+        self.rail_admin_cta = ctk.CTkButton(
+            rc_in,
+            text="Mở Trung tâm Kiểm duyệt  ↗",
+            command=lambda: self._on_open_page("m10") if callable(self._on_open_page) else None,
+            fg_color=PALETTE["admin_accent"],
+            hover_color=PALETTE["admin_accent_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(11, "bold"),
+            corner_radius=8,
+            height=30,
+        )
 
         quick_card = ctk.CTkFrame(
             rail,
@@ -661,7 +687,16 @@ class Module08View(ttk.Frame):
         )
         composer.pack(fill="x", pady=(0, 12))
         comp_in = ctk.CTkFrame(composer, fg_color="transparent")
-        comp_in.pack(fill="x", padx=14, pady=12)
+        comp_in.pack(fill="x", padx=16, pady=14)
+
+        self.composer_title_lbl = ctk.CTkLabel(
+            comp_in,
+            text="Chia sẻ ghi chú, câu hỏi hoặc thảo luận với lớp học",
+            font=ui_font(12, "bold"),
+            text_color=PALETTE["text_muted"],
+            anchor="w",
+        )
+        self.composer_title_lbl.pack(anchor="w", pady=(0, 8))
 
         self.composer_text = ctk.CTkTextbox(
             comp_in,
@@ -1007,16 +1042,46 @@ class Module08View(ttk.Frame):
         if self.winfo_exists():
             self._drain_after_id = self.after(100, self._drain_events)
 
+    def focus_composer(self) -> None:
+        """Switch to Feed tab and focus the quick post textbox."""
+        self._switch_subtab("Bảng tin")
+        try:
+            self.tab_segment.set("Bảng tin")
+            self.composer_text.focus_set()
+        except Exception:
+            pass
+
     def _refresh_rail_context(self) -> None:
         me = self._get_current_user() or {}
         chain = me.get("community_chain") or []
-        if chain:
-            lines = [f"{item.get('TenCongDong', '')}" for item in chain]
-            self.rail_chain_lbl.configure(text="\n".join(lines))
-        elif me.get("VaiTro") == "QuanTriVien":
-            self.rail_chain_lbl.configure(text="Tài khoản Quản trị viên\nPhạm vi toàn hệ thống")
+        is_admin = me.get("VaiTro") == "QuanTriVien"
+        if is_admin:
+            self._rail_class_card.configure(fg_color=PALETTE["admin_sidebar"], border_color=PALETTE["admin_sidebar_border"])
+            self.rail_role_pill.configure(text="GIÁM SÁT HỆ THỐNG", fg_color="#1E3A8A", text_color="#BFDBFE")
+            self.rail_title_lbl.configure(text="Chế độ Quản trị viên", text_color=PALETTE["admin_text"])
+            self.rail_chain_lbl.configure(
+                text="Đang theo dõi toàn bộ bảng tin trên tất cả cộng đồng Trường → Lớp.",
+                text_color=PALETTE["admin_text_muted"],
+            )
+            self.rail_admin_cta.pack(fill="x", pady=(10, 0))
+            self.composer_title_lbl.configure(text="Đăng thông báo hoặc bài viết với vai trò Quản trị viên")
+            self.btn_publish.configure(fg_color=PALETTE["admin"], hover_color=PALETTE["admin_hover"])
         else:
-            self.rail_chain_lbl.configure(text="Chưa gắn lớp sinh hoạt")
+            self._rail_class_card.configure(fg_color="#FFFFFF", border_color=PALETTE["border"])
+            self.rail_role_pill.configure(
+                text="KHÔNG GIAN LỚP HỌC",
+                fg_color=PALETTE["student_soft"],
+                text_color=PALETTE["student_text"],
+            )
+            self.rail_title_lbl.configure(text="Cộng đồng của bạn", text_color=PALETTE["text_main"])
+            self.rail_admin_cta.pack_forget()
+            self.composer_title_lbl.configure(text="Chia sẻ ghi chú, câu hỏi hoặc thảo luận với lớp học")
+            self.btn_publish.configure(fg_color=PALETTE["student_accent"], hover_color=PALETTE["accent_hover"])
+            if chain:
+                lines = [f"• {item.get('TenCongDong', '')}" for item in chain]
+                self.rail_chain_lbl.configure(text="\n".join(lines), text_color=PALETTE["text_muted"])
+            else:
+                self.rail_chain_lbl.configure(text="Chưa gắn lớp sinh hoạt", text_color=PALETTE["text_muted"])
 
     def _load_communities(self) -> None:
         def on_ok(resp: dict) -> None:

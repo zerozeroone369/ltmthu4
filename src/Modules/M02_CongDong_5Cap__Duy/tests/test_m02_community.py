@@ -144,6 +144,16 @@ class FakeM02Repo:
                 affected.append(dict(row))
         return affected
 
+    def count_all_children(self, community_id: int) -> int:
+        return sum(1 for row in self.communities.values() if row["MaCongDongCha"] == community_id)
+
+    def count_linked_records(self, community_id: int) -> dict[str, int]:
+        return dict(getattr(self, "linked_by_id", {}).get(community_id, {}))
+
+    def hard_delete_community(self, community_id: int) -> dict | None:
+        row = self.communities.pop(community_id, None)
+        return dict(row) if row else None
+
 
 @pytest.fixture()
 def m02_env(monkeypatch):
@@ -164,9 +174,12 @@ def m02_env(monkeypatch):
         "get_descendant_ids",
         "find_duplicate_code",
         "count_active_children",
+        "count_all_children",
+        "count_linked_records",
         "create_community",
         "update_community",
         "deactivate_community",
+        "hard_delete_community",
     ):
         monkeypatch.setattr(m02_model, attr, getattr(repo, attr))
 
@@ -335,3 +348,33 @@ def test_module02_preserves_missing_parent_on_edit():
     assert view._selected_parent_id() == 99
     root.update_idletasks()
     root.destroy()
+
+
+def test_admin_hard_delete_community_safety(m02_env):
+    client, repo, admin_tok, _ = m02_env
+    admin_headers = {"Authorization": f"Bearer {admin_tok}"}
+
+    # Cannot hard-delete Truong #1 because it has child Khoa #2
+    res_children = client.delete("/api/m02/admin/communities/1?hard=true", headers=admin_headers)
+    assert res_children.status_code == 400
+    assert "cấp con" in res_children.json()["detail"]
+
+    # Cannot hard-delete Lop #5 if linked to students/posts
+    repo.linked_by_id = {5: {"sinh viên": 2, "bài viết": 1}}
+    res_linked = client.delete("/api/m02/admin/communities/5?hard=true", headers=admin_headers)
+    assert res_linked.status_code == 409
+    assert "2 sinh viên" in res_linked.json()["detail"]
+
+    # Create a stray empty Truong #6 and hard-delete it cleanly
+    created = client.post(
+        "/api/m02/admin/communities",
+        headers=admin_headers,
+        json={"cap_do": "Truong", "ten_cong_dong": "Trường tạo nhầm"},
+    )
+    assert created.status_code == 201
+    cid = created.json()["community"]["MaCongDong"]
+
+    res_del = client.delete(f"/api/m02/admin/communities/{cid}?hard=true", headers=admin_headers)
+    assert res_del.status_code == 200
+    assert res_del.json()["deleted"] is True
+    assert cid not in repo.communities

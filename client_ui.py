@@ -5,7 +5,7 @@ from datetime import UTC, datetime
 import sys
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import font as tkfont, ttk
 from typing import Callable
 
 import customtkinter as ctk
@@ -20,27 +20,40 @@ UI_FONT = (
 
 PALETTE = {
     "bg_app": "#FFFFFF",
-    "bg_canvas": "#FAFAFA",
+    "bg_canvas": "#F8FAFC",
     "bg_card": "#FFFFFF",
-    "bg_subtle": "#F5F5F7",
-    "bg_hover": "#ECECF0",
-    "bg_sidebar": "#F7F7F8",
-    "bg_sidebar_hover": "#ECECF0",
-    "bg_sidebar_active": "#E8E8ED",
-    "border": "#E5E5EA",
-    "border_strong": "#D4D4D8",
+    "bg_subtle": "#F4F5F7",
+    "bg_hover": "#E9ECF0",
+    "bg_sidebar": "#F7F8FA",
+    "bg_sidebar_hover": "#ECEEF2",
+    "bg_sidebar_active": "#E4E7EE",
+    "border": "#E5E7EB",
+    "border_strong": "#D1D5DB",
     "primary": "#18181B",
     "primary_hover": "#27272A",
-    "accent": "#0A66C2",
-    "accent_hover": "#084E96",
-    "accent_soft": "#F0F6FC",
-    "admin": "#1E3A5F",
-    "admin_hover": "#162C49",
-    "admin_soft": "#F1F5F9",
-    "student_soft": "#F4F4F5",
-    "text_main": "#111113",
-    "text_muted": "#52525B",
-    "text_light": "#8E8E93",
+    "accent": "#4F46E5",
+    "accent_hover": "#4338CA",
+    "accent_soft": "#EEF2FF",
+    "student_accent": "#4F46E5",
+    "student_soft": "#EEF2FF",
+    "student_text": "#3730A3",
+    "admin": "#0F172A",
+    "admin_hover": "#1E293B",
+    "admin_soft": "#EFF6FF",
+    "admin_accent": "#2563EB",
+    "admin_accent_hover": "#1D4ED8",
+    "admin_sidebar": "#0F172A",
+    "admin_sidebar_hover": "#1E293B",
+    "admin_sidebar_active": "#1E293B",
+    "admin_sidebar_card": "#172033",
+    "admin_sidebar_border": "#1E293B",
+    "admin_topbar": "#F8FAFC",
+    "admin_text": "#F8FAFC",
+    "admin_text_muted": "#94A3B8",
+    "admin_text_dim": "#64748B",
+    "text_main": "#0F172A",
+    "text_muted": "#475569",
+    "text_light": "#94A3B8",
     "success": "#15803D",
     "success_bg": "#F0FDF4",
     "warning": "#B45309",
@@ -93,7 +106,7 @@ def format_relative_time(raw_value: object) -> str:
 
 
 def release_tk_variables(widget: tk.Misc) -> None:
-    """Recursively drop tk.Variable references on the main thread during teardown."""
+    """Recursively drop tk.Variable & neutralize tkfont.Font __del__ on the main thread during teardown."""
     try:
         children = list(widget.winfo_children())
     except tk.TclError:
@@ -103,10 +116,31 @@ def release_tk_variables(widget: tk.Misc) -> None:
     for attr, val in list(vars(widget).items()):
         if isinstance(val, tk.Variable):
             setattr(widget, attr, None)
-        elif isinstance(val, list) and val and all(isinstance(x, tk.Variable) for x in val):
-            val.clear()
-        elif isinstance(val, dict) and val and all(isinstance(x, tk.Variable) for x in val.values()):
-            val.clear()
+        elif isinstance(val, tkfont.Font):
+            try:
+                val.delete_font = False
+            except Exception:
+                pass
+        elif isinstance(val, list) and val:
+            if all(isinstance(x, tk.Variable) for x in val):
+                val.clear()
+            else:
+                for x in val:
+                    if isinstance(x, tkfont.Font):
+                        try:
+                            x.delete_font = False
+                        except Exception:
+                            pass
+        elif isinstance(val, dict) and val:
+            if all(isinstance(x, tk.Variable) for x in val.values()):
+                val.clear()
+            else:
+                for x in val.values():
+                    if isinstance(x, tkfont.Font):
+                        try:
+                            x.delete_font = False
+                        except Exception:
+                            pass
 
 
 def apply_social_theme(root: tk.Misc) -> None:
@@ -174,13 +208,39 @@ def apply_social_theme(root: tk.Misc) -> None:
         background=[("active", PALETTE["primary_hover"]), ("disabled", "#A1A1AA")],
         foreground=[("disabled", "#FFFFFF")],
     )
+    style.configure(
+        "Admin.TButton",
+        font=(UI_FONT, 10, "bold"),
+        background=PALETTE["admin"],
+        foreground="#FFFFFF",
+        borderwidth=0,
+        padding=(14, 7),
+    )
+    style.map(
+        "Admin.TButton",
+        background=[("active", PALETTE["admin_hover"]), ("disabled", "#94A3B8")],
+        foreground=[("disabled", "#FFFFFF")],
+    )
+    style.configure(
+        "Danger.TButton",
+        font=(UI_FONT, 10, "bold"),
+        background=PALETTE["danger"],
+        foreground="#FFFFFF",
+        borderwidth=0,
+        padding=(14, 7),
+    )
+    style.map(
+        "Danger.TButton",
+        background=[("active", "#B91C1C"), ("disabled", "#FCA5A5")],
+        foreground=[("disabled", "#FFFFFF")],
+    )
 
     style.configure(
         "TEntry",
         fieldbackground="#FFFFFF",
         bordercolor=PALETTE["border_strong"],
-        lightcolor=PALETTE["primary"],
-        padding=(8, 6),
+        lightcolor=PALETTE["accent"],
+        padding=(9, 7),
     )
     style.configure(
         "TCombobox",
@@ -188,13 +248,13 @@ def apply_social_theme(root: tk.Misc) -> None:
         background=PALETTE["bg_subtle"],
         bordercolor=PALETTE["border_strong"],
         arrowcolor=PALETTE["text_muted"],
-        padding=(7, 5),
+        padding=(8, 6),
     )
-    style.configure("TNotebook", background=PALETTE["bg_card"], borderwidth=0, tabmargins=(0, 0, 0, 6))
+    style.configure("TNotebook", background=PALETTE["bg_card"], borderwidth=0, tabmargins=(0, 0, 0, 8))
     style.configure(
         "TNotebook.Tab",
-        font=(UI_FONT, 10),
-        padding=(14, 7),
+        font=(UI_FONT, 10, "bold"),
+        padding=(16, 8),
         background=PALETTE["bg_subtle"],
         foreground=PALETTE["text_muted"],
         borderwidth=0,
@@ -207,7 +267,7 @@ def apply_social_theme(root: tk.Misc) -> None:
     style.configure(
         "Treeview",
         font=(UI_FONT, 10),
-        rowheight=32,
+        rowheight=34,
         background="#FFFFFF",
         fieldbackground="#FFFFFF",
         foreground=PALETTE["text_main"],
@@ -221,7 +281,7 @@ def apply_social_theme(root: tk.Misc) -> None:
         foreground=PALETTE["text_muted"],
         bordercolor=PALETTE["border"],
         relief="flat",
-        padding=(10, 7),
+        padding=(10, 8),
     )
     style.map(
         "Treeview",
@@ -773,43 +833,59 @@ class AuthGateFrame(ctk.CTkFrame):
         self.grid_columnconfigure(1, weight=7, uniform="auth_split")
         self.grid_rowconfigure(0, weight=1)
 
-        # LEFT: Quiet Editorial Brand Panel
-        left = ctk.CTkFrame(self, fg_color=PALETTE["bg_sidebar"], corner_radius=0)
-        left.grid(row=0, column=0, sticky="nsew")
+        self._conn_state: tuple[str, bool | None] = ("Đang kiểm tra máy chủ...", None)
+
+        # LEFT: Role-Adaptive Editorial Brand Panel (Light for Student / Midnight Slate for Admin)
+        self.left_pane = ctk.CTkFrame(self, fg_color=PALETTE["bg_sidebar"], corner_radius=0)
+        self.left_pane.grid(row=0, column=0, sticky="nsew")
 
         # Hairline vertical separator on right edge of left pane
-        ctk.CTkFrame(left, fg_color=PALETTE["border"], width=1, corner_radius=0).pack(side="right", fill="y")
+        self.left_divider = ctk.CTkFrame(self.left_pane, fg_color=PALETTE["border"], width=1, corner_radius=0)
+        self.left_divider.pack(side="right", fill="y")
 
-        left_inner = ctk.CTkFrame(left, fg_color="transparent")
+        left_inner = ctk.CTkFrame(self.left_pane, fg_color="transparent")
         left_inner.pack(fill="both", expand=True, padx=44, pady=38)
 
-        # Brand mark
+        # Brand mark + role badge pill
         brand_row = ctk.CTkFrame(left_inner, fg_color="transparent")
         brand_row.pack(anchor="w")
-        mark = ctk.CTkFrame(brand_row, fg_color=PALETTE["primary"], corner_radius=9, width=32, height=32)
-        mark.pack(side="left")
-        mark.pack_propagate(False)
-        ctk.CTkLabel(mark, text="SL", font=ui_font(12, "bold"), text_color="#FFFFFF").pack(expand=True)
-        ctk.CTkLabel(
+        self.brand_mark = ctk.CTkFrame(brand_row, fg_color=PALETTE["primary"], corner_radius=10, width=34, height=34)
+        self.brand_mark.pack(side="left")
+        self.brand_mark.pack_propagate(False)
+        ctk.CTkLabel(self.brand_mark, text="SL", font=ui_font(12, "bold"), text_color="#FFFFFF").pack(expand=True)
+        self.brand_name_lbl = ctk.CTkLabel(
             brand_row,
             text="StudentLife",
             font=ui_font(16, "bold"),
             text_color=PALETTE["text_main"],
-        ).pack(side="left", padx=(10, 0))
+        )
+        self.brand_name_lbl.pack(side="left", padx=(10, 0))
+        self.portal_badge = ctk.CTkLabel(
+            brand_row,
+            text="SINH VIÊN",
+            font=ui_font(10, "bold"),
+            fg_color=PALETTE["student_soft"],
+            text_color=PALETTE["student_text"],
+            corner_radius=999,
+            padx=10,
+            pady=2,
+        )
+        self.portal_badge.pack(side="left", padx=(10, 0))
 
-        # Editorial Copy
+        # Editorial Copy (updated dynamically on portal switch)
         hero = ctk.CTkFrame(left_inner, fg_color="transparent")
-        hero.pack(fill="x", pady=(54, 0))
+        hero.pack(fill="x", pady=(48, 0))
 
-        ctk.CTkLabel(
+        self.hero_title = ctk.CTkLabel(
             hero,
             text="Không gian học thuật\ndành riêng cho sinh viên.",
             font=ui_font(26, "bold"),
             text_color=PALETTE["text_main"],
             justify="left",
             anchor="w",
-        ).pack(anchor="w")
-        ctk.CTkLabel(
+        )
+        self.hero_title.pack(anchor="w")
+        self.hero_desc = ctk.CTkLabel(
             hero,
             text="Kết nối lớp học, chia sẻ tài liệu chuyên ngành và trao đổi trực tuyến trong cùng một ứng dụng thống nhất.",
             font=ui_font(13),
@@ -817,37 +893,41 @@ class AuthGateFrame(ctk.CTkFrame):
             wraplength=340,
             justify="left",
             anchor="w",
-        ).pack(anchor="w", pady=(12, 28))
+        )
+        self.hero_desc.pack(anchor="w", pady=(12, 28))
 
-        highlights = [
-            ("01", "Cộng đồng 5 cấp", "Đồng bộ từ Trường, Khoa, Ngành, Khóa đến Lớp sinh hoạt."),
-            ("02", "Học liệu & Hỏi đáp", "Lưu trữ tài liệu môn học và thảo luận bài tập theo thẻ."),
-            ("03", "Tin nhắn thời gian thực", "Nhắn tin trực tiếp với bạn học và các nhóm nghiên cứu."),
-        ]
-        for idx, (num, title, desc) in enumerate(highlights):
+        self._highlight_rows: list[tuple[ctk.CTkLabel, ctk.CTkLabel, ctk.CTkLabel]] = []
+        self._highlight_seps: list[ctk.CTkFrame] = []
+        for idx in range(3):
             if idx > 0:
-                ctk.CTkFrame(hero, fg_color=PALETTE["border"], height=1).pack(fill="x", pady=12)
+                sep = ctk.CTkFrame(hero, fg_color=PALETTE["border"], height=1)
+                sep.pack(fill="x", pady=12)
+                self._highlight_seps.append(sep)
             row = ctk.CTkFrame(hero, fg_color="transparent")
             row.pack(fill="x")
-            ctk.CTkLabel(
+            num_lbl = ctk.CTkLabel(
                 row,
-                text=num,
+                text=f"0{idx + 1}",
                 font=ui_font(11, "bold"),
                 text_color=PALETTE["text_light"],
-                width=26,
+                width=28,
                 anchor="w",
-            ).pack(side="left", anchor="n", pady=(2, 0))
+            )
+            num_lbl.pack(side="left", anchor="n", pady=(2, 0))
             col = ctk.CTkFrame(row, fg_color="transparent")
             col.pack(side="left", fill="x", expand=True)
-            ctk.CTkLabel(col, text=title, font=ui_font(13, "bold"), text_color=PALETTE["text_main"]).pack(anchor="w")
-            ctk.CTkLabel(
+            title_lbl = ctk.CTkLabel(col, text="", font=ui_font(13, "bold"), text_color=PALETTE["text_main"])
+            title_lbl.pack(anchor="w")
+            desc_lbl = ctk.CTkLabel(
                 col,
-                text=desc,
+                text="",
                 font=ui_font(12),
                 text_color=PALETTE["text_muted"],
-                wraplength=300,
+                wraplength=305,
                 justify="left",
-            ).pack(anchor="w", pady=(2, 0))
+            )
+            desc_lbl.pack(anchor="w", pady=(2, 0))
+            self._highlight_rows.append((num_lbl, title_lbl, desc_lbl))
 
         # Quiet bottom server status row
         left_footer = ctk.CTkFrame(left_inner, fg_color="transparent")
@@ -864,7 +944,7 @@ class AuthGateFrame(ctk.CTkFrame):
         )
         self.conn_badge.pack(side="left")
 
-        settings_link = ctk.CTkButton(
+        self.settings_link = ctk.CTkButton(
             left_footer,
             text="Cấu hình máy chủ",
             command=self._on_open_settings,
@@ -876,7 +956,7 @@ class AuthGateFrame(ctk.CTkFrame):
             height=28,
             width=116,
         )
-        settings_link.pack(side="right")
+        self.settings_link.pack(side="right")
 
         # RIGHT: Clean Spacious Auth Canvas
         right = ctk.CTkFrame(self, fg_color=PALETTE["bg_app"], corner_radius=0)
@@ -1264,12 +1344,107 @@ class AuthGateFrame(ctk.CTkFrame):
         ).pack(fill="x")
 
     def set_connection_badge(self, text: str, ok: bool | None) -> None:
+        self._conn_state = (text, ok)
+        is_admin = self._portal_mode == "admin"
         if ok is True:
-            self.conn_badge.configure(text=f"● {text}", fg_color=PALETTE["success_bg"], text_color=PALETTE["success"])
+            self.conn_badge.configure(
+                text=f"● {text}",
+                fg_color="#052E16" if is_admin else PALETTE["success_bg"],
+                text_color="#4ADE80" if is_admin else PALETTE["success"],
+            )
         elif ok is False:
-            self.conn_badge.configure(text=f"● {text}", fg_color=PALETTE["danger_bg"], text_color=PALETTE["danger"])
+            self.conn_badge.configure(
+                text=f"● {text}",
+                fg_color="#450A0A" if is_admin else PALETTE["danger_bg"],
+                text_color="#F87171" if is_admin else PALETTE["danger"],
+            )
         else:
-            self.conn_badge.configure(text=f"● {text}", fg_color=PALETTE["bg_card"], text_color=PALETTE["text_muted"])
+            self.conn_badge.configure(
+                text=f"● {text}",
+                fg_color=PALETTE["admin_sidebar_card"] if is_admin else PALETTE["bg_card"],
+                text_color=PALETTE["admin_text_muted"] if is_admin else PALETTE["text_muted"],
+            )
+
+    def _apply_left_portal_theme(self, is_admin: bool) -> None:
+        if is_admin:
+            self.left_pane.configure(fg_color=PALETTE["admin_sidebar"])
+            self.left_divider.configure(fg_color=PALETTE["admin_sidebar_border"])
+            self.brand_mark.configure(fg_color=PALETTE["admin_accent"])
+            self.brand_name_lbl.configure(text_color=PALETTE["admin_text"])
+            self.portal_badge.configure(text="ADMIN CONSOLE", fg_color="#1E3A8A", text_color="#BFDBFE")
+            self.hero_title.configure(
+                text="Trung tâm điều hành\n& kiểm duyệt hệ thống.",
+                text_color=PALETTE["admin_text"],
+            )
+            self.hero_desc.configure(
+                text="Không gian chuyên biệt dành cho Quản trị viên xử lý vi phạm, quản lý tài khoản và vận hành hệ thống đào tạo.",
+                text_color=PALETTE["admin_text_muted"],
+            )
+            highlights = [
+                ("01", "Quản lý tài khoản & phân quyền", "Khóa, mở khóa, cấp hoặc thu hồi quyền Quản trị viên an toàn."),
+                ("02", "Kiểm duyệt báo cáo vi phạm", "Xem nội dung gốc bị báo cáo và ra quyết định xử lý tập trung."),
+                ("03", "Cộng đồng 5 cấp & Tin Campus", "Thiết lập cây Trường → Lớp và phát hành thông báo toàn trường."),
+            ]
+            for sep in self._highlight_seps:
+                sep.configure(fg_color=PALETTE["admin_sidebar_border"])
+            for (num_l, tit_l, des_l), (num, tit, des) in zip(self._highlight_rows, highlights):
+                num_l.configure(text=num, text_color="#60A5FA")
+                tit_l.configure(text=tit, text_color=PALETTE["admin_text"])
+                des_l.configure(text=des, text_color=PALETTE["admin_text_muted"])
+            self.settings_link.configure(
+                hover_color=PALETTE["admin_sidebar_hover"],
+                text_color=PALETTE["admin_text_muted"],
+            )
+            self.portal_segment.configure(
+                fg_color=PALETTE["admin"],
+                selected_color=PALETTE["admin_accent"],
+                selected_hover_color=PALETTE["admin_accent_hover"],
+                unselected_color=PALETTE["admin"],
+                unselected_hover_color=PALETTE["admin_hover"],
+                text_color="#F8FAFC",
+            )
+        else:
+            self.left_pane.configure(fg_color=PALETTE["bg_sidebar"])
+            self.left_divider.configure(fg_color=PALETTE["border"])
+            self.brand_mark.configure(fg_color=PALETTE["primary"])
+            self.brand_name_lbl.configure(text_color=PALETTE["text_main"])
+            self.portal_badge.configure(
+                text="SINH VIÊN",
+                fg_color=PALETTE["student_soft"],
+                text_color=PALETTE["student_text"],
+            )
+            self.hero_title.configure(
+                text="Không gian học thuật\ndành riêng cho sinh viên.",
+                text_color=PALETTE["text_main"],
+            )
+            self.hero_desc.configure(
+                text="Kết nối lớp học, chia sẻ tài liệu chuyên ngành và trao đổi trực tuyến trong cùng một ứng dụng thống nhất.",
+                text_color=PALETTE["text_muted"],
+            )
+            highlights = [
+                ("01", "Cộng đồng 5 cấp", "Đồng bộ từ Trường, Khoa, Ngành, Khóa đến Lớp sinh hoạt."),
+                ("02", "Học liệu & Hỏi đáp", "Lưu trữ tài liệu môn học và thảo luận bài tập theo thẻ."),
+                ("03", "Tin nhắn thời gian thực", "Nhắn tin trực tiếp với bạn học và các nhóm nghiên cứu."),
+            ]
+            for sep in self._highlight_seps:
+                sep.configure(fg_color=PALETTE["border"])
+            for (num_l, tit_l, des_l), (num, tit, des) in zip(self._highlight_rows, highlights):
+                num_l.configure(text=num, text_color=PALETTE["student_accent"])
+                tit_l.configure(text=tit, text_color=PALETTE["text_main"])
+                des_l.configure(text=des, text_color=PALETTE["text_muted"])
+            self.settings_link.configure(
+                hover_color=PALETTE["bg_hover"],
+                text_color=PALETTE["text_muted"],
+            )
+            self.portal_segment.configure(
+                fg_color=PALETTE["bg_subtle"],
+                selected_color="#FFFFFF",
+                selected_hover_color="#FFFFFF",
+                unselected_color=PALETTE["bg_subtle"],
+                unselected_hover_color=PALETTE["bg_hover"],
+                text_color=PALETTE["text_main"],
+            )
+        self.set_connection_badge(*self._conn_state)
 
     def set_feedback(self, message: str, *, is_error: bool = False) -> None:
         if not message:
@@ -1312,6 +1487,7 @@ class AuthGateFrame(ctk.CTkFrame):
         self._portal_mode = mode
         self.set_feedback("")
         self._hide_all_forms()
+        self._apply_left_portal_theme(mode == "admin")
         if mode == "admin":
             self.portal_segment.set("Quản trị viên")
             self.card_title.configure(text="Cổng Quản trị viên")
