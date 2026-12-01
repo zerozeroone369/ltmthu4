@@ -169,7 +169,14 @@ Các endpoint kiểm tra nhanh khi Server đang chạy:
   ```powershell
   .\.venv\Scripts\python.exe client_app.py
   ```
-- Trên màn hình đăng nhập, chọn cổng **Sinh viên** hoặc **Quản trị viên** (có thể bấm **Cấu hình máy chủ** để chuyển giữa `https://ltmthu4.onrender.com` và `http://127.0.0.1:8000`).
+- Trên màn hình đăng nhập, chọn cổng **Sinh viên** hoặc **Quản trị viên** (có thể bấm **Cấu hình máy chủ** để chuyển giữa `https://ltmthu4.onrender.com` và `http://127.0.0.1:8000` hoặc bấm **Kiểm tra cập nhật** để nhận bản mới nhất).
+
+### Tự động cập nhật ngay trong App (In-App Auto-Updater)
+- Khi mở `client_app.py`, ứng dụng tự động kiểm tra bản cập nhật mới từ GitHub nhánh `main` (và endpoint `GET /api/version` của Server).
+- Khi có bản mới, ứng dụng hiện nút **`Cập nhật ngay`** (ở màn hình đăng nhập) hoặc **`↑ Cập nhật mới`** (trên thanh Topbar):
+  - Máy cài qua `git clone`: tự chạy `git pull --ff-only origin main` an toàn (không ghi đè thay đổi cục bộ chưa commit).
+  - Máy tải qua **Download ZIP**: tự tải gói mới từ GitHub và cập nhật mã nguồn (giữ nguyên `.env`, `.venv`, `uploads/`).
+  - Tự cài bổ sung thư viện khi `requirements.txt` thay đổi và tự khởi động lại app.
 
 ### Tài khoản Quản trị viên (Admin) kiểm thử mặc định
 Khi khởi chạy `server.py` (trên Render hoặc local có `DATABASE_URL`) hoặc chạy script `database/02_seed_5_cap_truong.sql`, hệ thống tự động đảm bảo tồn tại tài khoản quản trị mặc định (nếu email chưa có trong DB):

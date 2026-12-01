@@ -10,6 +10,7 @@ from typing import Callable
 
 import customtkinter as ctk
 
+from client_updater import APP_VERSION, UpdateInfo, apply_update
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import http_json, run_async_tk
 
 UI_FONT = (
@@ -387,13 +388,14 @@ class FlatButton(ctk.CTkButton):
 
 
 class ServerSettingsDialog(ctk.CTkToplevel):
-    """Minimalist modal dialog for Server URL configuration."""
+    """Minimalist modal dialog for Server URL configuration and manual update checks."""
 
     def __init__(
         self,
         parent,
         url_var: tk.StringVar,
         on_check_server: Callable[[], None],
+        on_check_update: Callable[[], None] | None = None,
     ):
         super().__init__(parent)
         self.title("Cấu hình máy chủ")
@@ -403,6 +405,7 @@ class ServerSettingsDialog(ctk.CTkToplevel):
         self._target_var = url_var
         self._draft_var = tk.StringVar(value=url_var.get())
         self._on_check = on_check_server
+        self._on_check_update = on_check_update
 
         body = ctk.CTkFrame(self, fg_color=PALETTE["bg_card"])
         body.pack(fill="both", expand=True, padx=22, pady=20)
@@ -464,7 +467,34 @@ class ServerSettingsDialog(ctk.CTkToplevel):
         ).pack(side="left", padx=8)
 
         self.result_lbl = ctk.CTkLabel(body, text="", font=ui_font(12), text_color=PALETTE["success"])
-        self.result_lbl.pack(anchor="w", pady=(0, 12))
+        self.result_lbl.pack(anchor="w", pady=(0, 10))
+
+        # Quiet app version + manual update trigger row
+        ver_row = ctk.CTkFrame(body, fg_color=PALETTE["bg_subtle"], corner_radius=9)
+        ver_row.pack(fill="x", pady=(0, 14))
+        vr_in = ctk.CTkFrame(ver_row, fg_color="transparent")
+        vr_in.pack(fill="x", padx=12, pady=8)
+        ctk.CTkLabel(
+            vr_in,
+            text=f"Phiên bản ứng dụng: v{APP_VERSION}",
+            font=ui_font(11, "bold"),
+            text_color=PALETTE["text_muted"],
+        ).pack(side="left")
+        if callable(self._on_check_update):
+            ctk.CTkButton(
+                vr_in,
+                text="Kiểm tra cập nhật",
+                command=self._trigger_update_check,
+                fg_color="#FFFFFF",
+                hover_color=PALETTE["bg_hover"],
+                text_color=PALETTE["accent"],
+                border_width=1,
+                border_color=PALETTE["border"],
+                font=ui_font(11, "bold"),
+                corner_radius=7,
+                height=26,
+                width=124,
+            ).pack(side="right")
 
         actions = ctk.CTkFrame(body, fg_color="transparent")
         actions.pack(fill="x")
@@ -495,12 +525,207 @@ class ServerSettingsDialog(ctk.CTkToplevel):
         self.transient(parent)
         self.grab_set()
 
+    def _trigger_update_check(self) -> None:
+        cb = self._on_check_update
+        self.destroy()
+        if callable(cb):
+            cb()
+
     def _save_and_test(self) -> None:
         cleaned = self._draft_var.get().strip().rstrip("/")
         if cleaned:
             self._target_var.set(cleaned)
         self._on_check()
         self.result_lbl.configure(text=f"Đã lưu: {self._target_var.get()}")
+
+
+class UpdateDialog(ctk.CTkToplevel):
+    """Minimalist 1-click Auto-Update modal (supports git clone & Download ZIP installs)."""
+
+    def __init__(
+        self,
+        parent,
+        update_info: UpdateInfo,
+        on_restart_requested: Callable[[], None],
+    ):
+        super().__init__(parent)
+        self.title("Cập nhật StudentLife")
+        self.resizable(False, False)
+        self.configure(fg_color=PALETTE["bg_card"])
+
+        self._info = update_info
+        self._on_restart = on_restart_requested
+        self._running = False
+
+        body = ctk.CTkFrame(self, fg_color=PALETTE["bg_card"])
+        body.pack(fill="both", expand=True, padx=24, pady=22)
+
+        hdr = ctk.CTkFrame(body, fg_color="transparent")
+        hdr.pack(fill="x", pady=(0, 8))
+        ctk.CTkLabel(
+            hdr,
+            text="Có bản cập nhật mới",
+            font=ui_font(17, "bold"),
+            text_color=PALETTE["text_main"],
+        ).pack(side="left")
+        mode_lbl = "Git" if update_info.install_mode == "git" else "Gói ZIP"
+        ctk.CTkLabel(
+            hdr,
+            text=f"Chế độ {mode_lbl}",
+            font=ui_font(10, "bold"),
+            fg_color=PALETTE["student_soft"],
+            text_color=PALETTE["student_text"],
+            corner_radius=999,
+            padx=10,
+            pady=3,
+        ).pack(side="right")
+
+        # Version comparison box
+        ver_card = ctk.CTkFrame(
+            body,
+            fg_color=PALETTE["bg_subtle"],
+            corner_radius=10,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        ver_card.pack(fill="x", pady=(4, 12))
+        vc_in = ctk.CTkFrame(ver_card, fg_color="transparent")
+        vc_in.pack(fill="x", padx=14, pady=10)
+
+        cur_tag = f"v{update_info.current_version}" + (
+            f" ({update_info.short_current_sha})" if update_info.short_current_sha else ""
+        )
+        new_tag = f"v{update_info.remote_version}" + (
+            f" ({update_info.short_remote_sha})" if update_info.short_remote_sha else ""
+        )
+        ctk.CTkLabel(
+            vc_in,
+            text=f"Phiên bản hiện tại:  {cur_tag}   →   Mới nhất:  {new_tag}",
+            font=ui_font(12, "bold"),
+            text_color=PALETTE["text_main"],
+            anchor="w",
+        ).pack(anchor="w")
+        ctk.CTkLabel(
+            vc_in,
+            text=f"Nội dung mới: {update_info.summary}",
+            font=ui_font(12),
+            text_color=PALETTE["text_muted"],
+            wraplength=420,
+            justify="left",
+            anchor="w",
+        ).pack(anchor="w", pady=(6, 0))
+
+        self.progress_bar = ctk.CTkProgressBar(
+            body,
+            mode="indeterminate",
+            height=6,
+            corner_radius=3,
+            fg_color=PALETTE["bg_subtle"],
+            progress_color=PALETTE["success"],
+        )
+        self.status_lbl = ctk.CTkLabel(
+            body,
+            text="Ứng dụng sẽ tự tải bản mới, giữ nguyên cấu hình (.env/.venv) và khởi động lại.",
+            font=ui_font(11),
+            text_color=PALETTE["text_muted"],
+            wraplength=430,
+            justify="left",
+            anchor="w",
+        )
+        self.status_lbl.pack(fill="x", pady=(0, 14))
+
+        actions = ctk.CTkFrame(body, fg_color="transparent")
+        actions.pack(fill="x")
+        self.btn_update = ctk.CTkButton(
+            actions,
+            text="Cập nhật & Khởi động lại",
+            command=self._start_update,
+            fg_color=PALETTE["success"],
+            hover_color="#166534",
+            text_color="#FFFFFF",
+            font=ui_font(13, "bold"),
+            corner_radius=9,
+            height=38,
+            width=190,
+        )
+        self.btn_update.pack(side="left")
+
+        self.btn_later = ctk.CTkButton(
+            actions,
+            text="Để sau",
+            command=self._safe_close,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12),
+            corner_radius=9,
+            height=38,
+            width=84,
+        )
+        self.btn_later.pack(side="right")
+
+        self.transient(parent)
+        self.grab_set()
+
+    def _safe_close(self) -> None:
+        if not self._running:
+            self.destroy()
+
+    def _set_progress_text(self, text: str, *, color: str | None = None) -> None:
+        try:
+            if not self.winfo_exists():
+                return
+            self.status_lbl.configure(text=text, text_color=color or PALETTE["text_muted"])
+        except tk.TclError:
+            pass
+
+    def _start_update(self) -> None:
+        if self._running:
+            return
+        self._running = True
+        self.btn_update.configure(state="disabled", text="Đang cập nhật...")
+        self.btn_later.configure(state="disabled")
+        self.progress_bar.pack(fill="x", pady=(0, 10), before=self.status_lbl)
+        self.progress_bar.start()
+
+        def progress_cb(msg: str) -> None:
+            try:
+                self.after(0, lambda m=msg: self._set_progress_text(m, color=PALETTE["accent"]))
+            except tk.TclError:
+                pass
+
+        def worker() -> None:
+            res = apply_update(None, self._info, on_progress=progress_cb)
+            try:
+                self.after(0, lambda r=res: self._finish_update(r))
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=worker, name="studentlife-updater", daemon=True).start()
+
+    def _finish_update(self, res) -> None:
+        self._running = False
+        try:
+            self.progress_bar.stop()
+            self.progress_bar.pack_forget()
+        except tk.TclError:
+            pass
+
+        if res.ok and res.needs_restart:
+            self._set_progress_text(res.message + " Đang khởi động lại...", color=PALETTE["success"])
+            self.after(900, self._do_restart)
+        else:
+            self._set_progress_text(res.message, color=PALETTE["danger"])
+            self.btn_update.configure(state="normal", text="Thử lại")
+            self.btn_later.configure(state="normal", text="Đóng")
+
+    def _do_restart(self) -> None:
+        try:
+            self.destroy()
+        except tk.TclError:
+            pass
+        if callable(self._on_restart):
+            self._on_restart()
 
 
 _REPORT_REASONS = (
@@ -811,11 +1036,13 @@ class AuthGateFrame(ctk.CTkFrame):
         get_server_url: Callable[[], str],
         on_authenticated: Callable[[dict, str], None],
         on_open_settings: Callable[[], None],
+        on_open_update: Callable[[], None] | None = None,
     ):
         super().__init__(parent, fg_color=PALETTE["bg_app"], corner_radius=0)
         self._get_server_url = get_server_url
         self._on_authenticated = on_authenticated
         self._on_open_settings = on_open_settings
+        self._on_open_update = on_open_update
 
         self._portal_mode = "student"  # "student" | "admin"
         self._student_submode = "login"  # "login" | "register" | "forgot"
@@ -971,6 +1198,37 @@ class AuthGateFrame(ctk.CTkFrame):
         # Center wrapper constraining max width to 460px for crisp readability
         inner_wrap = ctk.CTkFrame(self.card, fg_color="transparent", width=450)
         inner_wrap.pack(anchor="center", fill="x")
+
+        # Update Available Banner (hidden unless a newer version is detected)
+        self.update_banner = ctk.CTkFrame(
+            inner_wrap,
+            fg_color=PALETTE["success_bg"],
+            corner_radius=10,
+            border_width=1,
+            border_color="#BBF7D0",
+        )
+        ub_in = ctk.CTkFrame(self.update_banner, fg_color="transparent")
+        ub_in.pack(fill="x", padx=12, pady=8)
+        self.update_banner_lbl = ctk.CTkLabel(
+            ub_in,
+            text="Đã có bản cập nhật mới",
+            font=ui_font(11, "bold"),
+            text_color=PALETTE["success"],
+            anchor="w",
+        )
+        self.update_banner_lbl.pack(side="left", fill="x", expand=True)
+        ctk.CTkButton(
+            ub_in,
+            text="Cập nhật ngay",
+            command=lambda: self._on_open_update() if callable(self._on_open_update) else None,
+            fg_color=PALETTE["success"],
+            hover_color="#166534",
+            text_color="#FFFFFF",
+            font=ui_font(11, "bold"),
+            corner_radius=7,
+            height=26,
+            width=102,
+        ).pack(side="right")
 
         # Minimalist Apple-style Segmented Portal Switcher
         self.portal_segment = ctk.CTkSegmentedButton(
@@ -1364,6 +1622,17 @@ class AuthGateFrame(ctk.CTkFrame):
                 fg_color=PALETTE["admin_sidebar_card"] if is_admin else PALETTE["bg_card"],
                 text_color=PALETTE["admin_text_muted"] if is_admin else PALETTE["text_muted"],
             )
+
+    def show_update_available(self, info: UpdateInfo | None) -> None:
+        """Show or hide the update banner above the portal switcher."""
+        if info and info.has_update:
+            tag = f"v{info.remote_version}"
+            if info.short_remote_sha:
+                tag = f"{tag} · {info.short_remote_sha}"
+            self.update_banner_lbl.configure(text=f"Có bản cập nhật mới ({tag})")
+            self.update_banner.pack(fill="x", pady=(0, 14), before=self.portal_segment)
+        else:
+            self.update_banner.pack_forget()
 
     def _apply_left_portal_theme(self, is_admin: bool) -> None:
         if is_admin:

@@ -112,6 +112,21 @@ def health_check():
     }
 
 
+@app.api_route("/api/version", methods=["GET", "HEAD"])
+def app_version_info():
+    """Return latest Desktop Client version metadata for in-app update checks."""
+    from client_updater import APP_CHANGELOG, APP_VERSION, GITHUB_BRANCH, GITHUB_REPO, GITHUB_ZIP_URL
+
+    return {
+        "ok": True,
+        "version": APP_VERSION,
+        "changelog": APP_CHANGELOG,
+        "repo": GITHUB_REPO,
+        "branch": GITHUB_BRANCH,
+        "zip_url": GITHUB_ZIP_URL,
+    }
+
+
 def _extract_ws_token(websocket: WebSocket) -> str:
     auth_header = websocket.headers.get("authorization", "")
     if auth_header.lower().startswith("bearer "):

@@ -11,7 +11,7 @@ import json
 import os
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 import urllib.request
 
 import customtkinter as ctk
@@ -23,9 +23,16 @@ from client_ui import (
     AuthGateFrame,
     FlatButton,
     ServerSettingsDialog,
+    UpdateDialog,
     apply_social_theme,
     release_tk_variables,
     ui_font,
+)
+from client_updater import (
+    APP_VERSION,
+    UpdateInfo,
+    check_for_update,
+    launch_restarted_client,
 )
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import http_json, run_async_tk
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.m01_view import Module01View
@@ -116,6 +123,7 @@ class MxhDesktopClient(ctk.CTk):
         self._current_user: dict | None = None
         self._modules_mounted = False
         self._conn_state: tuple[str, bool | None] = ("Server OK", True)
+        self._latest_update: UpdateInfo | None = None
 
         self._pages: dict[str, tk.Widget] = {}
         self._student_nav_entries: dict[str, tuple[FlatButton, ctk.CTkFrame, str, str | None]] = {}
@@ -128,6 +136,7 @@ class MxhDesktopClient(ctk.CTk):
             get_server_url=self.get_server_url,
             on_authenticated=self._handle_gate_authenticated,
             on_open_settings=self._open_server_settings,
+            on_open_update=self._open_update_dialog,
         )
         self.workspace = ctk.CTkFrame(self, fg_color=PALETTE["bg_app"], corner_radius=0)
 
@@ -135,16 +144,18 @@ class MxhDesktopClient(ctk.CTk):
 
         self.auth_gate.pack(fill="both", expand=True)
         self._health_after_id = self.after(200, self.check_server)
+        self._update_after_id = self.after(1500, lambda: self.check_for_updates(silent=True))
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def destroy(self) -> None:
-        aid = getattr(self, "_health_after_id", None)
-        if aid:
-            try:
-                self.after_cancel(aid)
-            except tk.TclError:
-                pass
-            self._health_after_id = None
+        for attr in ("_health_after_id", "_update_after_id"):
+            aid = getattr(self, attr, None)
+            if aid:
+                try:
+                    self.after_cancel(aid)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
         release_tk_variables(self)
         super().destroy()
 
@@ -348,6 +359,21 @@ class MxhDesktopClient(ctk.CTk):
             width=96,
         )
         self.notif_btn.pack(side="left")
+
+        # Update pill (hidden until a newer version is available on GitHub / Server)
+        self.update_btn = FlatButton(
+            right_controls,
+            "↑ Cập nhật mới",
+            self._open_update_dialog,
+            bg=PALETTE["success_bg"],
+            hover_bg="#DCFCE7",
+            fg=PALETTE["success"],
+            font=ui_font(12, "bold"),
+            border_color="#86EFAC",
+            corner_radius=999,
+            height=30,
+            width=116,
+        )
 
         ctk.CTkFrame(main_stage, fg_color=PALETTE["border"], height=1, corner_radius=0).pack(fill="x")
 
@@ -707,7 +733,63 @@ class MxhDesktopClient(ctk.CTk):
             self._notify_session_changed()
 
     def _open_server_settings(self) -> None:
-        ServerSettingsDialog(self, self.url_var, self._on_server_url_changed)
+        ServerSettingsDialog(
+            self,
+            self.url_var,
+            self._on_server_url_changed,
+            on_check_update=lambda: self.check_for_updates(silent=False),
+        )
+
+    def check_for_updates(self, *, silent: bool = True) -> None:
+        """Check GitHub main branch & Server /api/version asynchronously for updates."""
+        server_url = self.get_server_url()
+
+        def worker() -> UpdateInfo:
+            return check_for_update(server_url=server_url)
+
+        def apply(info: UpdateInfo) -> None:
+            if not self.winfo_exists():
+                return
+            self._latest_update = info
+            if info.has_update:
+                self.auth_gate.show_update_available(info)
+                if self.update_btn.winfo_manager() != "pack":
+                    self.update_btn.pack(side="left", padx=(8, 0))
+                if not silent:
+                    self._open_update_dialog()
+            else:
+                self.auth_gate.show_update_available(None)
+                self.update_btn.pack_forget()
+                if not silent:
+                    if info.error:
+                        messagebox.showwarning("Kiểm tra cập nhật", info.error)
+                    else:
+                        tag = f"v{APP_VERSION}" + (f" ({info.short_current_sha})" if info.short_current_sha else "")
+                        messagebox.showinfo("Ứng dụng đã mới nhất", f"Bạn đang sử dụng phiên bản mới nhất ({tag}).")
+
+        run_async_tk(self, worker, apply)
+
+    def _open_update_dialog(self) -> None:
+        info = self._latest_update
+        if info is None or not info.has_update:
+            self.check_for_updates(silent=False)
+            return
+        UpdateDialog(self, info, on_restart_requested=self._restart_after_update)
+
+    def _restart_after_update(self) -> None:
+        m09 = getattr(self, "m09", None)
+        close_ws = getattr(m09, "close_websocket", None)
+        if callable(close_ws):
+            try:
+                close_ws()
+            except Exception:
+                pass
+        try:
+            launch_restarted_client()
+        except Exception as exc:
+            messagebox.showerror("Không thể tự khởi động lại", f"Vui lòng mở lại ứng dụng thủ công.\nChi tiết: {exc}")
+            return
+        self.destroy()
 
     def _update_notification_badge(self, unread_count: int) -> None:
         try:
