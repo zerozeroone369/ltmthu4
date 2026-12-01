@@ -203,9 +203,9 @@ class Module04View(ttk.Frame):
         actions.pack(fill="x")
 
         ttk.Button(actions, text="Xem chi tiết", command=self.show_document_detail).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="⬇ Tải tệp về máy", command=self.download_selected).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="★ Đánh giá sao (1-5★)", command=self.open_rate_dialog).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="🚩 Báo cáo vi phạm", command=self.report_selected_doc).pack(side="right")
+        ttk.Button(actions, text="Tải tệp về máy", command=self.download_selected).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="Đánh giá (1-5 sao)", command=self.open_rate_dialog).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="Báo cáo", command=self.report_selected_doc).pack(side="right")
 
     # =========================================================================
     # TẢI DỮ LIỆU
@@ -453,8 +453,8 @@ class Module04View(ttk.Frame):
 
         d_btns = ttk.Frame(content)
         d_btns.pack(fill="x", pady=(10, 0))
-        ttk.Button(d_btns, text="⬇ Tải về máy", command=lambda: (top.destroy(), self.download_selected())).pack(side="left")
-        ttk.Button(d_btns, text="★ Đánh giá", command=lambda: (top.destroy(), self.open_rate_dialog())).pack(side="left", padx=6)
+        ttk.Button(d_btns, text="Tải về máy", command=lambda: (top.destroy(), self.download_selected())).pack(side="left")
+        ttk.Button(d_btns, text="Đánh giá", command=lambda: (top.destroy(), self.open_rate_dialog())).pack(side="left", padx=6)
         ttk.Button(d_btns, text="Đóng", command=top.destroy).pack(side="right")
 
     # =========================================================================

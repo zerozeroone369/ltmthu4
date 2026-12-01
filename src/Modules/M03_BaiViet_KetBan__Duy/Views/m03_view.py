@@ -85,7 +85,7 @@ class Module03View(SessionAwareViewMixin, ttk.Frame):
         else:
             self.status_lbl = ttk.Label(hdr, text="Chia sẻ bài viết, bình luận và kết nối bạn học", foreground="#475569")
             self.status_lbl.pack(side="left")
-            ttk.Button(hdr, text="🔄 Làm mới", command=self.refresh_all).pack(side="right")
+            ttk.Button(hdr, text="Làm mới", command=self.refresh_all).pack(side="right")
 
     def on_session_changed(self) -> None:
         """Reload posts/friends on login and clear all cached state cleanly on logout."""
@@ -186,10 +186,10 @@ class Module03View(SessionAwareViewMixin, ttk.Frame):
 
         bar = ttk.Frame(interact)
         bar.pack(fill="x", pady=(0, 4))
-        self.like_btn = ttk.Button(bar, text="👍 Thích bài viết", command=self._handle_toggle_like)
+        self.like_btn = ttk.Button(bar, text="Thích bài viết", command=self._handle_toggle_like)
         self.like_btn.pack(side="left")
-        ttk.Button(bar, text="🚩 Báo cáo bài viết", command=self._handle_report_post).pack(side="left", padx=(6, 0))
-        ttk.Button(bar, text="Xóa bình luận chọn", command=self._handle_delete_comment).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Báo cáo", command=self._handle_report_post).pack(side="left", padx=(6, 0))
+        ttk.Button(bar, text="Xóa bình luận", command=self._handle_delete_comment).pack(side="left", padx=(6, 0))
         self.post_meta_lbl = ttk.Label(bar, text="Chọn một bài viết bên trên để xem bình luận.", foreground="#475569")
         self.post_meta_lbl.pack(side="left", padx=10)
 
@@ -270,7 +270,7 @@ class Module03View(SessionAwareViewMixin, ttk.Frame):
         ttk.Button(act, text="Từ chối lời mời", command=lambda: self._handle_respond_friend(False)).pack(side="left")
         ttk.Button(act, text="Hủy kết bạn / Thu hồi", command=self._handle_remove_friend).pack(side="left", padx=6)
         if callable(self._on_open_chat):
-            ttk.Button(act, text="💬 Nhắn tin ngay", command=self._handle_chat_selected_friend).pack(side="right")
+            ttk.Button(act, text="Nhắn tin", command=self._handle_chat_selected_friend).pack(side="right")
 
     def refresh_all(self) -> None:
         self._load_communities()
@@ -354,7 +354,7 @@ class Module03View(SessionAwareViewMixin, ttk.Frame):
             if self._selected_post_id and self._selected_post_id in self._posts_by_id:
                 post = self._posts_by_id[self._selected_post_id]
                 self.posts_tree.selection_set(str(self._selected_post_id))
-                self.like_btn.config(text="💙 Bỏ thích" if post.get("liked_by_me") else "👍 Thích bài viết")
+                self.like_btn.config(text="Đã thích" if post.get("liked_by_me") else "Thích bài viết")
                 self.post_meta_lbl.config(
                     text=f"Bài #{self._selected_post_id} • {post.get('TenTacGia')} • Thích: {post.get('SoLuotThich', 0)} • Bình luận: {post.get('SoBinhLuan', 0)}"
                 )
@@ -391,7 +391,7 @@ class Module03View(SessionAwareViewMixin, ttk.Frame):
             self.post_text.insert("1.0", post.get("NoiDung") or "")
         else:
             self.post_edit_id.set("")
-        self.like_btn.config(text="💙 Bỏ thích" if post.get("liked_by_me") else "👍 Thích bài viết")
+        self.like_btn.config(text="Đã thích" if post.get("liked_by_me") else "Thích bài viết")
         self.post_meta_lbl.config(
             text=f"Bài #{pid} • {post.get('TenTacGia')} • Thích: {post.get('SoLuotThich', 0)} • Bình luận: {post.get('SoBinhLuan', 0)}"
         )

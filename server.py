@@ -40,11 +40,18 @@ from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Controllers.m10_controller import 
 load_dotenv()
 
 
+DEFAULT_ADMIN_EMAIL = "admin@studentlife.edu.vn"
+DEFAULT_ADMIN_PASSWORD = "Admin@123"
+DEFAULT_ADMIN_NAME = "Quản trị viên StudentLife"
+
+
 def _bootstrap_admin_if_configured() -> None:
-    """Optionally create an initial QuanTriVien account from env vars on fresh DB deploys."""
-    email = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
-    password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD", "").strip()
-    full_name = os.getenv("BOOTSTRAP_ADMIN_NAME", "Quản trị viên Hệ thống").strip() or "Quản trị viên Hệ thống"
+    """Ensure a default QuanTriVien account exists on server startup (overridable via env vars)."""
+    if os.getenv("BOOTSTRAP_ADMIN_DISABLED", "").strip().lower() in {"1", "true", "yes"}:
+        return
+    email = os.getenv("BOOTSTRAP_ADMIN_EMAIL", DEFAULT_ADMIN_EMAIL).strip().lower()
+    password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD", DEFAULT_ADMIN_PASSWORD).strip()
+    full_name = os.getenv("BOOTSTRAP_ADMIN_NAME", DEFAULT_ADMIN_NAME).strip() or DEFAULT_ADMIN_NAME
     if not email or not password or not get_database_url():
         return
     try:
@@ -62,7 +69,7 @@ def _bootstrap_admin_if_configured() -> None:
                 "MatKhauHash": hash_password(password),
                 "HoTen": full_name,
                 "SoDienThoai": None,
-                "GioiThieu": "Tài khoản quản trị khởi tạo tự động từ biến môi trường.",
+                "GioiThieu": "Tài khoản quản trị mặc định phục vụ kiểm thử và quản trị hệ thống StudentLife.",
             }
         )
         logger.info("Bootstrapped initial QuanTriVien account for %s", email)

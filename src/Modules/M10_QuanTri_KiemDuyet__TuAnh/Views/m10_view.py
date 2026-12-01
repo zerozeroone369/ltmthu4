@@ -130,7 +130,7 @@ class Module10View(ttk.Frame):
         else:
             self.status_lbl = ttk.Label(top, text="Quản trị tài khoản & kiểm duyệt báo cáo vi phạm", foreground="#475569")
             self.status_lbl.pack(side="left")
-        ttk.Button(top, text="🔄 Làm mới dữ liệu", command=self.refresh_all).pack(side="right")
+        ttk.Button(top, text="Làm mới dữ liệu", command=self.refresh_all).pack(side="right")
 
     def _build_notebook(self) -> None:
         self.nb = ttk.Notebook(self)

@@ -403,3 +403,39 @@ def test_module10_tkinter_view_smoke():
     assert len(view.reports_tree.get_children()) == 0
     root.update_idletasks()
     root.destroy()
+
+
+def test_server_default_admin_bootstrap(monkeypatch):
+    import server
+    from src.Modules.M01_Auth_TaiKhoan__TuAnh.Models import m01_model
+    from src.Modules.M01_Auth_TaiKhoan__TuAnh.Services.m01_service import verify_password
+
+    created = []
+    monkeypatch.delenv("BOOTSTRAP_ADMIN_DISABLED", raising=False)
+    monkeypatch.delenv("BOOTSTRAP_ADMIN_EMAIL", raising=False)
+    monkeypatch.delenv("BOOTSTRAP_ADMIN_PASSWORD", raising=False)
+    monkeypatch.delenv("BOOTSTRAP_ADMIN_NAME", raising=False)
+    monkeypatch.setattr(server, "get_database_url", lambda: "postgresql://test/db")
+    monkeypatch.setattr(
+        m01_model,
+        "get_user_by_email",
+        lambda email: next((u for u in created if u["Email"].lower() == email.lower()), None),
+    )
+    monkeypatch.setattr(m01_model, "create_user", lambda data: created.append(data) or data)
+
+    # First run creates default admin
+    server._bootstrap_admin_if_configured()
+    assert len(created) == 1
+    assert created[0]["Email"] == "admin@studentlife.edu.vn"
+    assert created[0]["VaiTro"] == "QuanTriVien"
+    assert verify_password("Admin@123", created[0]["MatKhauHash"])
+
+    # Second run is idempotent (no duplicate)
+    server._bootstrap_admin_if_configured()
+    assert len(created) == 1
+
+    # Disabled flag prevents creating a new custom admin
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_DISABLED", "1")
+    monkeypatch.setenv("BOOTSTRAP_ADMIN_EMAIL", "other-admin@studentlife.edu.vn")
+    server._bootstrap_admin_if_configured()
+    assert len(created) == 1

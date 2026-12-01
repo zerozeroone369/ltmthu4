@@ -182,7 +182,7 @@ class Module06View(ttk.Frame):
         ttk.Button(hdr, text="+ Tạo nhóm mới", command=self.open_create_group_dialog).pack(side="left", padx=(4, 6))
         ttk.Button(hdr, text="Quản lý nhóm", command=lambda: self.show_section("leader")).pack(side="left", padx=(0, 6))
         ttk.Button(hdr, text="Danh sách nhóm", command=lambda: self.show_section("list")).pack(side="left")
-        ttk.Button(hdr, text="🔄 Làm mới", command=self.load_initial_data).pack(side="right")
+        ttk.Button(hdr, text="Làm mới", command=self.load_initial_data).pack(side="right")
 
         self.status_lbl = ttk.Label(
             self,
@@ -327,9 +327,9 @@ class Module06View(ttk.Frame):
         self.leave_btn = ttk.Button(btn_row, text="Rời nhóm", command=self.leave_group_as_member)
         self.leave_btn.pack(side="left", padx=6)
         if callable(self._on_open_chat):
-            self.chat_group_btn = ttk.Button(btn_row, text="💬 Chat nhóm", command=self._open_selected_group_chat)
+            self.chat_group_btn = ttk.Button(btn_row, text="Chat nhóm", command=self._open_selected_group_chat)
             self.chat_group_btn.pack(side="left", padx=(0, 6))
-        ttk.Button(btn_row, text="🚩 Báo cáo", command=self._report_selected_group).pack(side="right")
+        ttk.Button(btn_row, text="Báo cáo", command=self._report_selected_group).pack(side="right")
 
         mem_box = ttk.LabelFrame(self.detail_box, text="Thành viên nhóm", padding=6)
         mem_box.pack(fill="both", expand=True)
