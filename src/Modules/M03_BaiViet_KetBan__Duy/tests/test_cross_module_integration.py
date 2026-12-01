@@ -268,3 +268,101 @@ def test_desktop_client_app_smoke():
     assert app.content is not None
     app.update_idletasks()
     app.destroy()
+
+
+def test_in_app_updater_zip_git_and_server_version(tmp_path, monkeypatch):
+    import io
+    import zipfile
+    import client_updater
+    import server
+
+    # 1. Server /api/version and HEAD /health work cleanly
+    api_client = TestClient(server.app)
+    r_ver = api_client.get("/api/version")
+    assert r_ver.status_code == 200
+    assert r_ver.json()["version"] == client_updater.APP_VERSION
+    assert api_client.head("/api/version").status_code == 200
+    assert api_client.head("/health").status_code == 200
+
+    # 2. Version comparison helper
+    assert client_updater.parse_version_tuple("1.4.0") > client_updater.parse_version_tuple("1.3.0")
+    assert client_updater.parse_version_tuple("1.3.0") == client_updater.parse_version_tuple("v1.3.0")
+
+    # 3. ZIP install mode check_for_update: records baseline on first run, detects new SHA on second run
+    app_dir = tmp_path / "zip_install"
+    app_dir.mkdir()
+    (app_dir / "client_app.py").write_text("# old v1\n", encoding="utf-8")
+    (app_dir / "requirements.txt").write_text("fastapi>=0.115.0\n", encoding="utf-8")
+    (app_dir / ".env").write_text("SERVER_URL=https://custom.local\n", encoding="utf-8")
+    (app_dir / "uploads").mkdir()
+    (app_dir / "uploads" / "keep.txt").write_text("user-file", encoding="utf-8")
+
+    monkeypatch.setattr(
+        client_updater,
+        "_http_get_json",
+        lambda url, timeout=8.0: {"sha": "aaaa111122223333", "commit": {"message": "Initial release", "committer": {"date": "2026-12-01"}}},
+    )
+    info1 = client_updater.check_for_update(app_dir)
+    assert info1.install_mode == "zip"
+    assert info1.has_update is False  # baseline recorded cleanly
+
+    # Now remote moves to a newer commit
+    monkeypatch.setattr(
+        client_updater,
+        "_http_get_json",
+        lambda url, timeout=8.0: {"sha": "bbbb444455556666", "commit": {"message": "feat: new update", "committer": {"date": "2026-12-02"}}},
+    )
+    info2 = client_updater.check_for_update(app_dir)
+    assert info2.has_update is True
+    assert info2.short_remote_sha == "bbbb444"
+
+    # Build a fake GitHub main.zip containing updated client_app.py + a bogus .env that MUST NOT overwrite user's .env
+    buf = io.BytesIO()
+    with zipfile.ZipFile(buf, "w") as zf:
+        zf.writestr("ltmthu4-main/client_app.py", "# updated v2\n")
+        zf.writestr("ltmthu4-main/requirements.txt", "fastapi>=0.115.0\n")
+        zf.writestr("ltmthu4-main/.env", "OVERWRITTEN=BAD\n")
+        zf.writestr("ltmthu4-main/src/new_file.py", "X = 1\n")
+    zip_bytes = buf.getvalue()
+
+    class _FakeResp(io.BytesIO):
+        def __enter__(self):
+            return self
+        def __exit__(self, *args):
+            return False
+
+    monkeypatch.setattr(client_updater.urllib.request, "urlopen", lambda req, timeout=45.0: _FakeResp(zip_bytes))
+    res = client_updater.apply_update(app_dir, info2)
+    assert res.ok is True
+    assert res.needs_restart is True
+    assert res.requirements_installed is False  # unchanged requirements.txt skipped pip!
+    assert (app_dir / "client_app.py").read_text(encoding="utf-8") == "# updated v2\n"
+    assert (app_dir / "src" / "new_file.py").read_text(encoding="utf-8") == "X = 1\n"
+    assert (app_dir / ".env").read_text(encoding="utf-8") == "SERVER_URL=https://custom.local\n"
+    assert (app_dir / "uploads" / "keep.txt").read_text(encoding="utf-8") == "user-file"
+
+    # 4. ZipSlip malicious archive is blocked safely
+    evil_buf = io.BytesIO()
+    with zipfile.ZipFile(evil_buf, "w") as zf:
+        zf.writestr("../../escaped.txt", "pwn")
+    monkeypatch.setattr(client_updater.urllib.request, "urlopen", lambda req, timeout=45.0: _FakeResp(evil_buf.getvalue()))
+    evil_res = client_updater.apply_update(app_dir, info2)
+    assert evil_res.ok is False
+
+    # 5. Git mode refuses safely when dirty working tree
+    git_info = client_updater.UpdateInfo(
+        has_update=True,
+        current_version="1.3.0",
+        remote_version="1.3.0",
+        current_sha="1111111",
+        remote_sha="2222222",
+        summary="Test",
+        updated_at="",
+        install_mode="git",
+        zip_url=client_updater.GITHUB_ZIP_URL,
+        source="github",
+    )
+    monkeypatch.setattr(client_updater, "_run_git", lambda _d, *args, timeout=20.0: (0, " M client_app.py", ""))
+    dirty_res = client_updater.apply_update(app_dir, git_info)
+    assert dirty_res.ok is False
+    assert "chưa commit" in dirty_res.message
