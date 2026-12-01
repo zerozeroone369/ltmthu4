@@ -1,4 +1,4 @@
-"""Tkinter Desktop View cho M1: Tài khoản, Hồ sơ & Quên mật khẩu (OTP) (Nguyễn Ngô Tú Anh)."""
+"""Tkinter + CustomTkinter Desktop View cho M1: Tài khoản, Hồ sơ phân tách Sinh viên / Quản trị viên & OTP (Nguyễn Ngô Tú Anh)."""
 from __future__ import annotations
 
 import threading
@@ -6,6 +6,9 @@ import tkinter as tk
 import urllib.error
 from tkinter import messagebox, ttk
 
+import customtkinter as ctk
+
+from client_ui import PALETTE, UI_FONT, release_tk_variables, ui_font
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
 
 from .http_helper import http_json, run_async_tk
@@ -17,7 +20,12 @@ _COMMUNITY_LEVELS = [
     ("KhoaHoc", "Khóa"),
     ("Lop", "Lớp"),
 ]
-_PRIVACY_OPTIONS = ["CongDong", "BanBe", "ChiMinhToi"]
+_PRIVACY_LABELS = {
+    "ChiMinhToi": "Chỉ mình tôi",
+    "BanBe": "Chỉ bạn bè",
+    "CongDong": "Cộng đồng cùng trường",
+}
+_LABEL_TO_PRIVACY = {v: k for k, v in _PRIVACY_LABELS.items()}
 
 
 class _CommunityCascadeSelector(ttk.Frame):
@@ -36,10 +44,10 @@ class _CommunityCascadeSelector(ttk.Frame):
         for idx, (_, label) in enumerate(_COMMUNITY_LEVELS):
             row = idx // 2
             col = (idx % 2) * 2
-            ttk.Label(self, text=f"{label}:").grid(row=row, column=col, sticky="w", padx=(0, 6), pady=3)
+            ttk.Label(self, text=f"{label}:").grid(row=row, column=col, sticky="w", padx=(0, 6), pady=4)
             var = tk.StringVar()
             combo = ttk.Combobox(self, textvariable=var, state="readonly", width=28)
-            combo.grid(row=row, column=col + 1, sticky="ew", padx=(0, 14), pady=3)
+            combo.grid(row=row, column=col + 1, sticky="ew", padx=(0, 14), pady=4)
             combo.bind("<<ComboboxSelected>>", lambda _e, level_idx=idx: self._on_select(level_idx))
             self._vars.append(var)
             self._combos.append(combo)
@@ -141,8 +149,30 @@ class _CommunityCascadeSelector(ttk.Frame):
             self._fetch_children(level_idx + 1, next_parent)
 
 
+class _EmbeddedNotebookProxy:
+    """Notebook-like adapter when Module01View runs inside the main CustomTkinter shell."""
+
+    def __init__(self, view: "Module01View"):
+        self._view = view
+
+    def tabs(self) -> tuple[str, ...]:
+        return (str(self._view.profile_tab), str(self._view.password_tab))
+
+    def select(self, tab_id=None):
+        if tab_id is None:
+            return self._view._embedded_active_tab
+        if tab_id in (self._view.password_tab, str(self._view.password_tab), "password"):
+            self._view._switch_embedded_tab("password")
+        else:
+            self._view._switch_embedded_tab("profile")
+        return self._view._embedded_active_tab
+
+    def tab(self, _tab_id, **_kwargs):
+        return None
+
+
 class Module01View(ttk.Frame):
-    """Màn hình Desktop Tkinter (KHÔNG phải Web) cho M1 — tích hợp M10 khi là Admin."""
+    """Màn hình Desktop cho M1 — Hồ sơ & Bảo mật tách biệt rõ cho Quản trị viên vs Sinh viên."""
 
     def __init__(
         self,
@@ -154,7 +184,7 @@ class Module01View(ttk.Frame):
         embedded_shell: bool = False,
         on_profile_updated=None,
     ):
-        super().__init__(parent, padding=12)
+        super().__init__(parent, padding=0 if embedded_shell else 12)
         self.server_url = server_url or "http://127.0.0.1:8000"
         self.on_auth_success = on_auth_success
         self._get_server_url_cb = get_server_url
@@ -164,9 +194,45 @@ class Module01View(ttk.Frame):
         self.access_token: str = ""
         self.current_user: dict | None = None
         self._admin_view = None
+        self._embedded_active_tab: str = "profile"
+        self._is_admin_profile: bool = False
 
-        self._build_header()
-        self._build_tabs()
+        # Shared form state variables
+        self.prof_name = tk.StringVar()
+        self.prof_mssv = tk.StringVar()
+        self.prof_phone = tk.StringVar()
+        self.prof_avatar = tk.StringVar()
+        self.prof_bio = tk.StringVar()
+        self.prof_email_display = tk.StringVar()
+        self.priv_sdt = tk.StringVar(value=_PRIVACY_LABELS["BanBe"])
+        self.priv_email = tk.StringVar(value=_PRIVACY_LABELS["CongDong"])
+        self.priv_post = tk.StringVar(value=_PRIVACY_LABELS["CongDong"])
+        self.login_email = tk.StringVar()
+        self.login_pw = tk.StringVar()
+        self.login_show_pw = tk.BooleanVar(value=False)
+        self.reg_name = tk.StringVar()
+        self.reg_email = tk.StringVar()
+        self.reg_mssv = tk.StringVar()
+        self.reg_phone = tk.StringVar()
+        self.reg_pw = tk.StringVar()
+        self.reg_pw2 = tk.StringVar()
+        self.fp_email = tk.StringVar()
+        self.fp_otp = tk.StringVar()
+        self.fp_new_pw = tk.StringVar()
+        self.cp_old = tk.StringVar()
+        self.cp_new = tk.StringVar()
+        self.cp_new2 = tk.StringVar()
+        self.cp_show_pw = tk.BooleanVar(value=False)
+
+        if self._embedded_shell:
+            self._build_embedded_layout()
+        else:
+            self._build_standalone_layout()
+        self._refresh_session_ui()
+
+    def destroy(self) -> None:
+        release_tk_variables(self)
+        super().destroy()
 
     def get_server_url(self) -> str:
         if callable(self._get_server_url_cb):
@@ -187,16 +253,105 @@ class Module01View(ttk.Frame):
         return self.access_token
 
     def _set_status(self, message: str, is_error: bool = False) -> None:
-        color = "#dc2626" if is_error else "#15803d"
-        self.feedback_lbl.config(text=message, foreground=color)
+        color = PALETTE["danger"] if is_error else PALETTE["success"]
+        try:
+            if not self.winfo_exists():
+                return
+            if isinstance(self.feedback_lbl, ctk.CTkLabel):
+                self.feedback_lbl.configure(text=message, text_color=color)
+            else:
+                self.feedback_lbl.config(text=message, foreground=color)
+        except tk.TclError:
+            pass
 
     def _run_async(self, fn, on_done) -> None:
         run_async_tk(self, fn, on_done)
 
-    def _build_header(self) -> None:
+    # =========================================================================
+    # SHELLS: EMBEDDED (CUSTOMTKINTER) vs STANDALONE (6-TAB NOTEBOOK)
+    # =========================================================================
+    def _build_embedded_layout(self) -> None:
+        # Compatibility hidden labels referenced by _refresh_session_ui
+        self.session_lbl = ttk.Label(self, text="Trạng thái: Chưa đăng nhập")
+        self.logout_btn = ttk.Button(self, text="Đăng xuất", command=self._handle_logout)
+
+        root_bg = ctk.CTkFrame(self, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        root_bg.pack(fill="both", expand=True)
+
+        bar = ctk.CTkFrame(root_bg, fg_color="#FFFFFF", corner_radius=0)
+        bar.pack(fill="x")
+        bar_in = ctk.CTkFrame(bar, fg_color="transparent")
+        bar_in.pack(fill="x", padx=22, pady=10)
+
+        self.tab_segment = ctk.CTkSegmentedButton(
+            bar_in,
+            values=["Hồ sơ & Riêng tư", "Đổi mật khẩu"],
+            command=self._on_embedded_segment,
+            fg_color=PALETTE["bg_subtle"],
+            selected_color="#FFFFFF",
+            selected_hover_color="#FFFFFF",
+            unselected_color=PALETTE["bg_subtle"],
+            unselected_hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            corner_radius=9,
+            height=34,
+            font=ui_font(12, "bold"),
+        )
+        self.tab_segment.set("Hồ sơ & Riêng tư")
+        self.tab_segment.pack(side="left")
+
+        self.feedback_lbl = ctk.CTkLabel(
+            bar_in,
+            text="",
+            font=ui_font(11, "bold"),
+            text_color=PALETTE["success"],
+            anchor="e",
+        )
+        self.feedback_lbl.pack(side="right", padx=(12, 0))
+        ctk.CTkFrame(bar, fg_color=PALETTE["border"], height=1, corner_radius=0).pack(fill="x")
+
+        stage = ctk.CTkFrame(root_bg, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        stage.pack(fill="both", expand=True)
+
+        self.login_tab = ctk.CTkFrame(stage, fg_color=PALETTE["bg_canvas"])
+        self.register_tab = ctk.CTkFrame(stage, fg_color=PALETTE["bg_canvas"])
+        self.forgot_tab = ctk.CTkFrame(stage, fg_color=PALETTE["bg_canvas"])
+        self.profile_tab = ctk.CTkFrame(stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        self.password_tab = ctk.CTkFrame(stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        self.admin_tab = ctk.CTkFrame(stage, fg_color=PALETTE["bg_canvas"])
+        self.notebook = _EmbeddedNotebookProxy(self)
+
+        self._build_profile_tab()
+        self._build_password_tab()
+        self._switch_embedded_tab("profile")
+
+    def _on_embedded_segment(self, label: str) -> None:
+        if label == "Đổi mật khẩu":
+            self._switch_embedded_tab("password")
+        else:
+            self._switch_embedded_tab("profile")
+
+    def _switch_embedded_tab(self, tab_key: str) -> None:
+        self._embedded_active_tab = tab_key
+        if tab_key == "password":
+            self.profile_tab.pack_forget()
+            self.password_tab.pack(fill="both", expand=True)
+            try:
+                self.tab_segment.set("Đổi mật khẩu")
+            except Exception:
+                pass
+        else:
+            self.password_tab.pack_forget()
+            self.profile_tab.pack(fill="both", expand=True)
+            lbl = "Thông tin Quản trị" if self._is_admin_profile else "Hồ sơ & Riêng tư"
+            try:
+                self.tab_segment.set(lbl)
+            except Exception:
+                pass
+
+    def _build_standalone_layout(self) -> None:
         hdr = ttk.Frame(self)
-        if not self._embedded_shell:
-            hdr.pack(fill="x", pady=(0, 8))
+        hdr.pack(fill="x", pady=(0, 8))
 
         title_box = ttk.Frame(hdr)
         title_box.pack(side="left", fill="x", expand=True)
@@ -218,15 +373,14 @@ class Module01View(ttk.Frame):
         self.feedback_lbl = ttk.Label(self, text="", wraplength=860)
         self.feedback_lbl.pack(fill="x", pady=(0, 6))
 
-    def _build_tabs(self) -> None:
         self.notebook = ttk.Notebook(self)
         self.notebook.pack(fill="both", expand=True)
 
         self.login_tab = ttk.Frame(self.notebook, padding=14)
         self.register_tab = ttk.Frame(self.notebook, padding=14)
         self.forgot_tab = ttk.Frame(self.notebook, padding=14)
-        self.profile_tab = ttk.Frame(self.notebook, padding=14)
-        self.password_tab = ttk.Frame(self.notebook, padding=14)
+        self.profile_tab = ttk.Frame(self.notebook)
+        self.password_tab = ttk.Frame(self.notebook)
         self.admin_tab = ttk.Frame(self.notebook, padding=6)
 
         self.notebook.add(self.login_tab, text="Đăng nhập")
@@ -241,20 +395,14 @@ class Module01View(ttk.Frame):
         self._build_forgot_tab()
         self._build_profile_tab()
         self._build_password_tab()
-        if not self._embedded_shell:
-            self._build_admin_tab()
-        else:
-            for hidden_tab in (self.login_tab, self.register_tab, self.forgot_tab, self.admin_tab):
-                self.notebook.tab(hidden_tab, state="hidden")
-        self._refresh_session_ui()
+        self._build_admin_tab()
 
+    # =========================================================================
+    # STANDALONE AUTH TABS (ONLY USED WHEN RUNNING M01 STANDALONE)
+    # =========================================================================
     def _build_login_tab(self) -> None:
         box = ttk.LabelFrame(self.login_tab, text="Đăng nhập hệ thống", padding=14)
         box.pack(anchor="nw", fill="x")
-
-        self.login_email = tk.StringVar()
-        self.login_pw = tk.StringVar()
-        self.login_show_pw = tk.BooleanVar(value=False)
 
         ttk.Label(box, text="Email sinh viên / Admin:").grid(row=0, column=0, sticky="w", pady=5)
         ttk.Entry(box, textvariable=self.login_email, width=42).grid(row=0, column=1, sticky="w", padx=8, pady=5)
@@ -275,13 +423,6 @@ class Module01View(ttk.Frame):
     def _build_register_tab(self) -> None:
         box = ttk.LabelFrame(self.register_tab, text="Đăng ký tài khoản Sinh viên theo Lớp", padding=12)
         box.pack(fill="x", anchor="nw")
-
-        self.reg_name = tk.StringVar()
-        self.reg_email = tk.StringVar()
-        self.reg_mssv = tk.StringVar()
-        self.reg_phone = tk.StringVar()
-        self.reg_pw = tk.StringVar()
-        self.reg_pw2 = tk.StringVar()
 
         fields = [
             ("Họ và tên (*):", self.reg_name, False),
@@ -310,14 +451,11 @@ class Module01View(ttk.Frame):
         btns.pack(fill="x", pady=6)
         ttk.Button(btns, text="Tải danh sách Trường/Lớp", command=lambda: self.reg_cascade.load_roots()).pack(side="left")
         ttk.Button(btns, text="Đăng ký tài khoản", command=self._handle_register).pack(side="left", padx=10)
-
-        if not self._embedded_shell:
-            self.after(250, self.reg_cascade.load_roots)
+        self.after(250, self.reg_cascade.load_roots)
 
     def _build_forgot_tab(self) -> None:
         step1 = ttk.LabelFrame(self.forgot_tab, text="Bước 1: Yêu cầu mã OTP 6 số", padding=12)
         step1.pack(fill="x", anchor="nw")
-        self.fp_email = tk.StringVar()
         ttk.Label(step1, text="Email đã đăng ký:").grid(row=0, column=0, sticky="w", pady=4)
         ttk.Entry(step1, textvariable=self.fp_email, width=40).grid(row=0, column=1, padx=8, pady=4)
         ttk.Button(step1, text="Gửi mã OTP", command=self._handle_request_otp).grid(row=0, column=2, padx=4)
@@ -326,100 +464,11 @@ class Module01View(ttk.Frame):
 
         step2 = ttk.LabelFrame(self.forgot_tab, text="Bước 2: Xác nhận OTP & Đặt mật khẩu mới", padding=12)
         step2.pack(fill="x", anchor="nw", pady=(12, 0))
-        self.fp_otp = tk.StringVar()
-        self.fp_new_pw = tk.StringVar()
         ttk.Label(step2, text="Mã OTP (6 số):").grid(row=0, column=0, sticky="w", pady=4)
         ttk.Entry(step2, textvariable=self.fp_otp, width=18).grid(row=0, column=1, sticky="w", padx=8, pady=4)
         ttk.Label(step2, text="Mật khẩu mới:").grid(row=1, column=0, sticky="w", pady=4)
         ttk.Entry(step2, textvariable=self.fp_new_pw, width=32, show="*").grid(row=1, column=1, sticky="w", padx=8, pady=4)
         ttk.Button(step2, text="Đặt lại mật khẩu", command=self._handle_reset_pw).grid(row=2, column=1, sticky="w", padx=8, pady=8)
-
-    def _build_profile_tab(self) -> None:
-        info = ttk.LabelFrame(self.profile_tab, text="Thông tin cá nhân & Đổi lớp", padding=12)
-        info.pack(fill="x")
-
-        self.prof_name = tk.StringVar()
-        self.prof_mssv = tk.StringVar()
-        self.prof_phone = tk.StringVar()
-        self.prof_avatar = tk.StringVar()
-        self.prof_bio = tk.StringVar()
-        self.prof_chain_lbl = ttk.Label(info, text="Chuỗi cộng đồng: (Chưa gắn lớp)", foreground="#2563eb")
-        self.prof_chain_lbl.grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
-
-        rows = [
-            ("Họ tên:", self.prof_name),
-            ("Mã sinh viên:", self.prof_mssv),
-            ("Số điện thoại:", self.prof_phone),
-            ("URL Ảnh đại diện:", self.prof_avatar),
-            ("Giới thiệu:", self.prof_bio),
-        ]
-        for idx, (lbl, var) in enumerate(rows, start=1):
-            ttk.Label(info, text=lbl).grid(row=idx, column=0, sticky="w", pady=3)
-            ttk.Entry(info, textvariable=var, width=48).grid(row=idx, column=1, sticky="ew", padx=8, pady=3)
-        info.columnconfigure(1, weight=1)
-
-        cls_frame = ttk.LabelFrame(self.profile_tab, text="Chuyển lớp sinh hoạt (5 cấp)", padding=10)
-        cls_frame.pack(fill="x", pady=8)
-        self.prof_cascade_err_lbl = ttk.Label(cls_frame, text="", foreground="#dc2626")
-        self.prof_cascade = _CommunityCascadeSelector(
-            cls_frame,
-            self.get_server_url,
-            on_error=lambda msg: self.prof_cascade_err_lbl.config(text=msg),
-        )
-        self.prof_cascade.pack(fill="x")
-        self.prof_cascade_err_lbl.pack(anchor="w", pady=(2, 0))
-
-        priv = ttk.LabelFrame(self.profile_tab, text="Cài đặt Quyền riêng tư", padding=10)
-        priv.pack(fill="x", pady=(0, 8))
-        self.priv_sdt = tk.StringVar(value="BanBe")
-        self.priv_email = tk.StringVar(value="CongDong")
-        self.priv_post = tk.StringVar(value="CongDong")
-
-        for col_idx, (lbl, var) in enumerate(
-            [("Hiển thị SĐT:", self.priv_sdt), ("Hiển thị Email:", self.priv_email), ("Ai xem bài viết:", self.priv_post)]
-        ):
-            ttk.Label(priv, text=lbl).grid(row=0, column=col_idx * 2, sticky="w", padx=(0, 4))
-            ttk.Combobox(priv, textvariable=var, values=_PRIVACY_OPTIONS, state="readonly", width=13).grid(
-                row=0, column=col_idx * 2 + 1, sticky="w", padx=(0, 12)
-            )
-
-        action_bar = ttk.Frame(self.profile_tab)
-        action_bar.pack(fill="x")
-        ttk.Button(action_bar, text="Tải lại hồ sơ", command=self._handle_refresh_profile).pack(side="left")
-        ttk.Button(action_bar, text="Lưu hồ sơ & Riêng tư", command=self._handle_save_profile).pack(side="left", padx=10)
-
-    def _build_password_tab(self) -> None:
-        box = ttk.LabelFrame(self.password_tab, text="Đổi mật khẩu tài khoản đang đăng nhập", padding=14)
-        box.pack(anchor="nw", fill="x")
-        self.cp_old = tk.StringVar()
-        self.cp_new = tk.StringVar()
-        self.cp_new2 = tk.StringVar()
-        self.cp_show_pw = tk.BooleanVar(value=False)
-        self._cp_entries: list[ttk.Entry] = []
-
-        for idx, (lbl, var) in enumerate(
-            [
-                ("Mật khẩu hiện tại:", self.cp_old),
-                ("Mật khẩu mới (>= 6 ký tự):", self.cp_new),
-                ("Nhập lại mật khẩu mới:", self.cp_new2),
-            ]
-        ):
-            ttk.Label(box, text=lbl).grid(row=idx, column=0, sticky="w", pady=5)
-            ent = ttk.Entry(box, textvariable=var, width=36, show="*")
-            ent.grid(row=idx, column=1, sticky="w", padx=8, pady=5)
-            self._cp_entries.append(ent)
-
-        def _toggle_cp_pw() -> None:
-            mask = "" if self.cp_show_pw.get() else "*"
-            for e in self._cp_entries:
-                e.configure(show=mask)
-
-        ttk.Checkbutton(box, text="Hiện mật khẩu", variable=self.cp_show_pw, command=_toggle_cp_pw).grid(
-            row=3, column=1, sticky="w", padx=8, pady=(2, 4)
-        )
-        ttk.Button(box, text="Cập nhật mật khẩu", command=self._handle_change_password).grid(
-            row=4, column=1, sticky="w", padx=8, pady=(6, 2)
-        )
 
     def _build_admin_tab(self) -> None:
         try:
@@ -435,8 +484,546 @@ class Module01View(ttk.Frame):
                 anchor="w", padx=12, pady=12
             )
 
+    # =========================================================================
+    # DUAL-ROLE PROFILE TAB (ADMIN EXECUTIVE PANEL vs STUDENT SOCIAL PROFILE)
+    # =========================================================================
+    def _styled_entry(self, parent, *, textvariable: tk.StringVar, placeholder: str = "", show: str = "", state: str = "normal") -> ctk.CTkEntry:
+        return ctk.CTkEntry(
+            parent,
+            textvariable=textvariable,
+            placeholder_text=placeholder,
+            show=show,
+            state=state,
+            height=36,
+            corner_radius=9,
+            fg_color=PALETTE["bg_subtle"] if state == "normal" else "#ECEEF2",
+            border_width=1,
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"] if state == "normal" else PALETTE["text_muted"],
+            font=ui_font(12),
+        )
+
+    def _build_profile_tab(self) -> None:
+        scroll = ctk.CTkScrollableFrame(
+            self.profile_tab,
+            fg_color=PALETTE["bg_canvas"],
+            corner_radius=0,
+            scrollbar_button_color=PALETTE["border_strong"],
+        )
+        scroll.pack(fill="both", expand=True, padx=22, pady=16)
+
+        # ---- A. DEDICATED ADMIN ACCOUNT PANEL (NO STUDENT/CLASS/PRIVACY FIELDS!) ----
+        self.admin_profile_panel = ctk.CTkFrame(scroll, fg_color="transparent")
+
+        # Executive Midnight Slate Identity Card
+        adm_hero = ctk.CTkFrame(
+            self.admin_profile_panel,
+            fg_color=PALETTE["admin_sidebar"],
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["admin_sidebar_border"],
+        )
+        adm_hero.pack(fill="x", pady=(0, 14))
+        ah_in = ctk.CTkFrame(adm_hero, fg_color="transparent")
+        ah_in.pack(fill="x", padx=20, pady=18)
+
+        self.adm_avatar_lbl = ctk.CTkLabel(
+            ah_in,
+            text="QT",
+            fg_color=PALETTE["admin_accent"],
+            text_color="#FFFFFF",
+            font=ui_font(18, "bold"),
+            corner_radius=999,
+            width=54,
+            height=54,
+        )
+        self.adm_avatar_lbl.pack(side="left", padx=(0, 16))
+
+        ah_meta = ctk.CTkFrame(ah_in, fg_color="transparent")
+        ah_meta.pack(side="left", fill="x", expand=True)
+        ah_top = ctk.CTkFrame(ah_meta, fg_color="transparent")
+        ah_top.pack(fill="x")
+        self.adm_hero_name = ctk.CTkLabel(
+            ah_top,
+            text="Quản trị viên Hệ thống",
+            font=ui_font(17, "bold"),
+            text_color="#FFFFFF",
+        )
+        self.adm_hero_name.pack(side="left")
+        ctk.CTkLabel(
+            ah_top,
+            text="QUẢN TRỊ VIÊN",
+            font=ui_font(10, "bold"),
+            fg_color="#1E3A8A",
+            text_color="#BFDBFE",
+            corner_radius=999,
+            padx=10,
+            pady=3,
+        ).pack(side="left", padx=(10, 0))
+
+        self.adm_hero_email = ctk.CTkLabel(
+            ah_meta,
+            text="admin@studentlife.edu.vn",
+            font=ui_font(12),
+            text_color=PALETTE["admin_text_muted"],
+            anchor="w",
+        )
+        self.adm_hero_email.pack(anchor="w", pady=(3, 6))
+
+        ah_pills = ctk.CTkFrame(ah_meta, fg_color="transparent")
+        ah_pills.pack(anchor="w")
+        ctk.CTkLabel(
+            ah_pills,
+            text="Phạm vi: Toàn hệ thống (M01–M10)",
+            font=ui_font(11, "bold"),
+            fg_color=PALETTE["admin_sidebar_card"],
+            text_color="#CBD5E1",
+            corner_radius=999,
+            padx=10,
+            pady=3,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkLabel(
+            ah_pills,
+            text="● Phiên hoạt động",
+            font=ui_font(11, "bold"),
+            fg_color="#052E16",
+            text_color="#4ADE80",
+            corner_radius=999,
+            padx=10,
+            pady=3,
+        ).pack(side="left")
+
+        # 2-Column Admin Details: Info Form (Left) + Privileges & Session Card (Right)
+        adm_cols = ctk.CTkFrame(self.admin_profile_panel, fg_color="transparent")
+        adm_cols.pack(fill="x")
+        adm_cols.grid_columnconfigure(0, weight=7, uniform="adm_prof")
+        adm_cols.grid_columnconfigure(1, weight=5, uniform="adm_prof")
+
+        adm_form_card = ctk.CTkFrame(
+            adm_cols,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        adm_form_card.grid(row=0, column=0, sticky="nsew", padx=(0, 12))
+        af_in = ctk.CTkFrame(adm_form_card, fg_color="transparent")
+        af_in.pack(fill="both", expand=True, padx=18, pady=16)
+
+        ctk.CTkLabel(
+            af_in,
+            text="Thông tin định danh Quản trị viên",
+            font=ui_font(14, "bold"),
+            text_color=PALETTE["text_main"],
+        ).pack(anchor="w", pady=(0, 4))
+        ctk.CTkLabel(
+            af_in,
+            text="Tài khoản quản trị độc lập với sinh viên, không gắn MSSV hay lớp sinh hoạt.",
+            font=ui_font(11),
+            text_color=PALETTE["text_light"],
+        ).pack(anchor="w", pady=(0, 14))
+
+        for lbl, var, state in (
+            ("Email quản trị (định danh đăng nhập)", self.prof_email_display, "disabled"),
+            ("Họ tên hiển thị (*)", self.prof_name, "normal"),
+            ("Số điện thoại liên hệ", self.prof_phone, "normal"),
+            ("URL Ảnh đại diện", self.prof_avatar, "normal"),
+            ("Ghi chú vai trò / Bộ phận phụ trách", self.prof_bio, "normal"),
+        ):
+            ctk.CTkLabel(af_in, text=lbl, font=ui_font(11, "bold"), text_color=PALETTE["text_muted"]).pack(
+                anchor="w", pady=(0, 4)
+            )
+            self._styled_entry(af_in, textvariable=var, state=state).pack(fill="x", pady=(0, 10))
+
+        adm_btns = ctk.CTkFrame(af_in, fg_color="transparent")
+        adm_btns.pack(fill="x", pady=(6, 0))
+        ctk.CTkButton(
+            adm_btns,
+            text="Lưu hồ sơ quản trị",
+            command=self._handle_save_profile,
+            fg_color=PALETTE["admin"],
+            hover_color=PALETTE["admin_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=9,
+            height=36,
+            width=150,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            adm_btns,
+            text="Tải lại",
+            command=self._handle_refresh_profile,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=ui_font(12),
+            corner_radius=9,
+            height=36,
+            width=82,
+        ).pack(side="left")
+
+        # Right Column: Admin Privileges & Quick Security Actions
+        adm_priv_card = ctk.CTkFrame(
+            adm_cols,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        adm_priv_card.grid(row=0, column=1, sticky="nsew")
+        ap_in = ctk.CTkFrame(adm_priv_card, fg_color="transparent")
+        ap_in.pack(fill="both", expand=True, padx=18, pady=16)
+
+        ctk.CTkLabel(
+            ap_in,
+            text="Quyền hạn điều hành đang bật",
+            font=ui_font(14, "bold"),
+            text_color=PALETTE["text_main"],
+        ).pack(anchor="w", pady=(0, 12))
+
+        privileges = [
+            ("Kiểm duyệt vi phạm (M10)", "Xem nội dung gốc bị báo cáo, ẩn/xóa nội dung và khóa tài khoản vi phạm."),
+            ("Quản trị Tài khoản (M10)", "Khóa, mở khóa, cấp hoặc thu hồi quyền Quản trị viên."),
+            ("Cộng đồng 5 cấp (M02)", "Thêm, sửa, tạm ngưng và xóa vĩnh viễn đơn vị Trường → Lớp."),
+            ("Tin tức Campus (M07)", "Đăng thông báo toàn trường và ủy quyền chuyên mục cho sinh viên."),
+        ]
+        for idx, (ptitle, pdesc) in enumerate(privileges):
+            if idx > 0:
+                ctk.CTkFrame(ap_in, fg_color=PALETTE["border"], height=1).pack(fill="x", pady=8)
+            row = ctk.CTkFrame(ap_in, fg_color="transparent")
+            row.pack(fill="x")
+            ctk.CTkLabel(row, text="●", font=ui_font(10, "bold"), text_color=PALETTE["admin_accent"], width=16).pack(
+                side="left", anchor="n", pady=(2, 0)
+            )
+            col = ctk.CTkFrame(row, fg_color="transparent")
+            col.pack(side="left", fill="x", expand=True)
+            ctk.CTkLabel(col, text=ptitle, font=ui_font(12, "bold"), text_color=PALETTE["text_main"]).pack(anchor="w")
+            ctk.CTkLabel(
+                col,
+                text=pdesc,
+                font=ui_font(11),
+                text_color=PALETTE["text_muted"],
+                wraplength=280,
+                justify="left",
+            ).pack(anchor="w", pady=(1, 0))
+
+        ctk.CTkFrame(ap_in, fg_color=PALETTE["border"], height=1).pack(fill="x", pady=(14, 12))
+        ctk.CTkButton(
+            ap_in,
+            text="Đổi mật khẩu tài khoản Admin",
+            command=lambda: self.notebook.select(self.password_tab),
+            fg_color=PALETTE["admin_soft"],
+            hover_color="#DBEAFE",
+            text_color=PALETTE["admin_accent"],
+            font=ui_font(12, "bold"),
+            corner_radius=9,
+            height=34,
+        ).pack(fill="x", pady=(0, 8))
+        ctk.CTkButton(
+            ap_in,
+            text="Đăng xuất phiên Quản trị",
+            command=self._handle_logout,
+            fg_color=PALETTE["danger_bg"],
+            hover_color="#FEE2E2",
+            text_color=PALETTE["danger"],
+            font=ui_font(12, "bold"),
+            corner_radius=9,
+            height=34,
+        ).pack(fill="x")
+
+        # ---- B. STUDENT PROFILE & CLASS / PRIVACY PANEL ----
+        self.student_profile_panel = ctk.CTkFrame(scroll, fg_color="transparent")
+
+        sv_hero = ctk.CTkFrame(
+            self.student_profile_panel,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        sv_hero.pack(fill="x", pady=(0, 12))
+        sh_in = ctk.CTkFrame(sv_hero, fg_color="transparent")
+        sh_in.pack(fill="x", padx=18, pady=14)
+
+        self.sv_avatar_lbl = ctk.CTkLabel(
+            sh_in,
+            text="SV",
+            fg_color=PALETTE["student_accent"],
+            text_color="#FFFFFF",
+            font=ui_font(16, "bold"),
+            corner_radius=999,
+            width=48,
+            height=48,
+        )
+        self.sv_avatar_lbl.pack(side="left", padx=(0, 14))
+
+        sh_meta = ctk.CTkFrame(sh_in, fg_color="transparent")
+        sh_meta.pack(side="left", fill="x", expand=True)
+        sh_top = ctk.CTkFrame(sh_meta, fg_color="transparent")
+        sh_top.pack(fill="x")
+        self.sv_hero_name = ctk.CTkLabel(sh_top, text="Sinh viên", font=ui_font(16, "bold"), text_color=PALETTE["text_main"])
+        self.sv_hero_name.pack(side="left")
+        ctk.CTkLabel(
+            sh_top,
+            text="SINH VIÊN",
+            font=ui_font(9, "bold"),
+            fg_color=PALETTE["student_soft"],
+            text_color=PALETTE["student_text"],
+            corner_radius=999,
+            padx=9,
+            pady=2,
+        ).pack(side="left", padx=(10, 0))
+
+        self.prof_chain_lbl = ctk.CTkLabel(
+            sh_meta,
+            text="Chuỗi cộng đồng: (Chưa gắn lớp)",
+            font=ui_font(12),
+            text_color=PALETTE["student_accent"],
+            anchor="w",
+        )
+        self.prof_chain_lbl.pack(anchor="w", pady=(3, 0))
+
+        # Student Personal Info Card
+        info_card = ctk.CTkFrame(
+            self.student_profile_panel,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        info_card.pack(fill="x", pady=(0, 12))
+        ic_in = ctk.CTkFrame(info_card, fg_color="transparent")
+        ic_in.pack(fill="x", padx=18, pady=14)
+
+        ctk.CTkLabel(ic_in, text="Thông tin cá nhân Sinh viên", font=ui_font(14, "bold"), text_color=PALETTE["text_main"]).pack(
+            anchor="w", pady=(0, 10)
+        )
+
+        grid_in = ctk.CTkFrame(ic_in, fg_color="transparent")
+        grid_in.pack(fill="x")
+        grid_in.grid_columnconfigure(0, weight=1)
+        grid_in.grid_columnconfigure(1, weight=1)
+
+        sv_pairs = [
+            ("Họ tên (*)", self.prof_name, 0, 0),
+            ("Mã sinh viên (MSSV)", self.prof_mssv, 0, 1),
+            ("Số điện thoại", self.prof_phone, 1, 0),
+            ("URL Ảnh đại diện", self.prof_avatar, 1, 1),
+        ]
+        for lbl, var, r, c in sv_pairs:
+            cell = ctk.CTkFrame(grid_in, fg_color="transparent")
+            cell.grid(row=r, column=c, sticky="ew", padx=(0, 10) if c == 0 else (10, 0), pady=(0, 8))
+            ctk.CTkLabel(cell, text=lbl, font=ui_font(11, "bold"), text_color=PALETTE["text_muted"]).pack(anchor="w", pady=(0, 3))
+            self._styled_entry(cell, textvariable=var).pack(fill="x")
+
+        ctk.CTkLabel(ic_in, text="Giới thiệu bản thân", font=ui_font(11, "bold"), text_color=PALETTE["text_muted"]).pack(
+            anchor="w", pady=(2, 3)
+        )
+        self._styled_entry(ic_in, textvariable=self.prof_bio).pack(fill="x")
+
+        # Student 5-Level Class Change Card
+        cls_card = ctk.CTkFrame(
+            self.student_profile_panel,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        cls_card.pack(fill="x", pady=(0, 12))
+        cc_in = ctk.CTkFrame(cls_card, fg_color="transparent")
+        cc_in.pack(fill="x", padx=18, pady=14)
+        ctk.CTkLabel(
+            cc_in,
+            text="Chuyển lớp sinh hoạt (Cộng đồng 5 cấp)",
+            font=ui_font(14, "bold"),
+            text_color=PALETTE["text_main"],
+        ).pack(anchor="w", pady=(0, 8))
+
+        self.prof_cascade_err_lbl = ttk.Label(cc_in, text="", foreground="#dc2626")
+        self.prof_cascade = _CommunityCascadeSelector(
+            cc_in,
+            self.get_server_url,
+            on_error=lambda msg: self.prof_cascade_err_lbl.config(text=msg),
+        )
+        self.prof_cascade.pack(fill="x")
+        self.prof_cascade_err_lbl.pack(anchor="w", pady=(2, 0))
+
+        # Student Privacy Card
+        priv_card = ctk.CTkFrame(
+            self.student_profile_panel,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        priv_card.pack(fill="x", pady=(0, 12))
+        pc_in = ctk.CTkFrame(priv_card, fg_color="transparent")
+        pc_in.pack(fill="x", padx=18, pady=14)
+        ctk.CTkLabel(pc_in, text="Quyền riêng tư hiển thị", font=ui_font(14, "bold"), text_color=PALETTE["text_main"]).pack(
+            anchor="w", pady=(0, 10)
+        )
+        p_row = ctk.CTkFrame(pc_in, fg_color="transparent")
+        p_row.pack(fill="x")
+        for col_idx, (lbl, var) in enumerate(
+            [("Số điện thoại", self.priv_sdt), ("Email sinh viên", self.priv_email), ("Ai xem bài viết", self.priv_post)]
+        ):
+            p_row.grid_columnconfigure(col_idx, weight=1)
+            p_cell = ctk.CTkFrame(p_row, fg_color="transparent")
+            p_cell.grid(row=0, column=col_idx, sticky="ew", padx=(0, 12) if col_idx < 2 else (0, 0))
+            ctk.CTkLabel(p_cell, text=lbl, font=ui_font(11, "bold"), text_color=PALETTE["text_muted"]).pack(anchor="w", pady=(0, 4))
+            ttk.Combobox(p_cell, textvariable=var, values=list(_PRIVACY_LABELS.values()), state="readonly").pack(fill="x")
+
+        sv_btns = ctk.CTkFrame(self.student_profile_panel, fg_color="transparent")
+        sv_btns.pack(fill="x")
+        ctk.CTkButton(
+            sv_btns,
+            text="Lưu hồ sơ & Riêng tư",
+            command=self._handle_save_profile,
+            fg_color=PALETTE["student_accent"],
+            hover_color=PALETTE["accent_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=9,
+            height=36,
+            width=164,
+        ).pack(side="left", padx=(0, 10))
+        ctk.CTkButton(
+            sv_btns,
+            text="Tải lại hồ sơ",
+            command=self._handle_refresh_profile,
+            fg_color="#FFFFFF",
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=ui_font(12),
+            corner_radius=9,
+            height=36,
+            width=110,
+        ).pack(side="left")
+
+        # Default pack student view until role is populated
+        self.student_profile_panel.pack(fill="both", expand=True)
+
+    def _build_password_tab(self) -> None:
+        wrap = ctk.CTkFrame(self.password_tab, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        wrap.pack(fill="both", expand=True, padx=24, pady=20)
+
+        card = ctk.CTkFrame(
+            wrap,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+            width=500,
+        )
+        card.pack(anchor="nw")
+
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=22, pady=20)
+
+        self.pw_card_title = ctk.CTkLabel(
+            inner,
+            text="Đổi mật khẩu tài khoản",
+            font=ui_font(16, "bold"),
+            text_color=PALETTE["text_main"],
+        )
+        self.pw_card_title.pack(anchor="w", pady=(0, 4))
+        ctk.CTkLabel(
+            inner,
+            text="Sử dụng mật khẩu tối thiểu 6 ký tự và không chia sẻ cho người khác.",
+            font=ui_font(12),
+            text_color=PALETTE["text_muted"],
+        ).pack(anchor="w", pady=(0, 16))
+
+        self._cp_entries: list[ctk.CTkEntry] = []
+        for lbl, var in (
+            ("Mật khẩu hiện tại", self.cp_old),
+            ("Mật khẩu mới (>= 6 ký tự)", self.cp_new),
+            ("Nhập lại mật khẩu mới", self.cp_new2),
+        ):
+            ctk.CTkLabel(inner, text=lbl, font=ui_font(11, "bold"), text_color=PALETTE["text_muted"]).pack(anchor="w", pady=(0, 4))
+            ent = self._styled_entry(inner, textvariable=var, show="•")
+            ent.configure(width=440)
+            ent.pack(fill="x", pady=(0, 12))
+            self._cp_entries.append(ent)
+
+        def _toggle_cp_pw() -> None:
+            mask = "" if self.cp_show_pw.get() else "•"
+            for e in self._cp_entries:
+                e.configure(show=mask)
+
+        ctk.CTkCheckBox(
+            inner,
+            text="Hiện mật khẩu",
+            variable=self.cp_show_pw,
+            command=_toggle_cp_pw,
+            font=ui_font(12),
+            text_color=PALETTE["text_muted"],
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            border_color=PALETTE["border_strong"],
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=5,
+        ).pack(anchor="w", pady=(0, 16))
+
+        self.btn_update_pw = ctk.CTkButton(
+            inner,
+            text="Cập nhật mật khẩu",
+            command=self._handle_change_password,
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(13, "bold"),
+            corner_radius=9,
+            height=38,
+            width=180,
+        )
+        self.btn_update_pw.pack(anchor="w")
+
+    # =========================================================================
+    # SESSION & ROLE SWITCHING
+    # =========================================================================
     def on_session_changed(self) -> None:
         self._refresh_session_ui()
+
+    def _apply_role_profile_layout(self, is_admin: bool) -> None:
+        self._is_admin_profile = is_admin
+        if is_admin:
+            self.student_profile_panel.pack_forget()
+            self.admin_profile_panel.pack(fill="both", expand=True)
+            self.pw_card_title.configure(text="Đổi mật khẩu Quản trị viên")
+            self.btn_update_pw.configure(fg_color=PALETTE["admin"], hover_color=PALETTE["admin_hover"])
+            if self._embedded_shell and hasattr(self, "tab_segment"):
+                self.tab_segment.configure(
+                    values=["Thông tin Quản trị", "Đổi mật khẩu"],
+                    fg_color=PALETTE["admin"],
+                    selected_color=PALETTE["admin_accent"],
+                    selected_hover_color=PALETTE["admin_accent_hover"],
+                    unselected_color=PALETTE["admin"],
+                    unselected_hover_color=PALETTE["admin_hover"],
+                    text_color="#F8FAFC",
+                )
+                self.tab_segment.set("Đổi mật khẩu" if self._embedded_active_tab == "password" else "Thông tin Quản trị")
+        else:
+            self.admin_profile_panel.pack_forget()
+            self.student_profile_panel.pack(fill="both", expand=True)
+            self.pw_card_title.configure(text="Đổi mật khẩu tài khoản Sinh viên")
+            self.btn_update_pw.configure(fg_color=PALETTE["student_accent"], hover_color=PALETTE["accent_hover"])
+            if self._embedded_shell and hasattr(self, "tab_segment"):
+                self.tab_segment.configure(
+                    values=["Hồ sơ & Riêng tư", "Đổi mật khẩu"],
+                    fg_color=PALETTE["bg_subtle"],
+                    selected_color="#FFFFFF",
+                    selected_hover_color="#FFFFFF",
+                    unselected_color=PALETTE["bg_subtle"],
+                    unselected_hover_color=PALETTE["bg_hover"],
+                    text_color=PALETTE["text_main"],
+                )
+                self.tab_segment.set("Đổi mật khẩu" if self._embedded_active_tab == "password" else "Hồ sơ & Riêng tư")
 
     def _refresh_session_ui(self) -> None:
         logged_in = bool(self.access_token and self.current_user)
@@ -448,28 +1035,30 @@ class Module01View(ttk.Frame):
                 foreground="#15803d",
             )
             self.logout_btn.config(state="normal")
-            self.notebook.tab(self.profile_tab, state="normal")
-            self.notebook.tab(self.password_tab, state="normal")
-            if self._embedded_shell:
-                self.notebook.tab(self.admin_tab, state="hidden")
-                self.notebook.select(self.profile_tab)
-            else:
+            if not self._embedded_shell:
+                self.notebook.tab(self.profile_tab, state="normal")
+                self.notebook.tab(self.password_tab, state="normal")
                 self.notebook.tab(self.admin_tab, state="normal" if role == "QuanTriVien" else "hidden")
+            else:
+                self._switch_embedded_tab("profile")
             self._populate_profile(u)
             if not self._embedded_shell and role == "QuanTriVien" and self._admin_view is not None:
                 self._admin_view.refresh_all()
         else:
             self.session_lbl.config(text="Trạng thái: Chưa đăng nhập", foreground="#475569")
             self.logout_btn.config(state="disabled")
-            self.notebook.tab(self.profile_tab, state="disabled")
-            self.notebook.tab(self.password_tab, state="disabled")
-            self.notebook.tab(self.admin_tab, state="hidden")
+            if not self._embedded_shell:
+                self.notebook.tab(self.profile_tab, state="disabled")
+                self.notebook.tab(self.password_tab, state="disabled")
+                self.notebook.tab(self.admin_tab, state="hidden")
+            self._apply_role_profile_layout(False)
             for var in (
                 self.prof_name,
                 self.prof_mssv,
                 self.prof_phone,
                 self.prof_avatar,
                 self.prof_bio,
+                self.prof_email_display,
                 self.cp_old,
                 self.cp_new,
                 self.cp_new2,
@@ -478,32 +1067,54 @@ class Module01View(ttk.Frame):
                 self.fp_new_pw,
             ):
                 var.set("")
-            self.feedback_lbl.config(text="")
+            self._set_status("", False)
             if self._admin_view is not None and hasattr(self._admin_view, "on_session_changed"):
                 self._admin_view.on_session_changed()
 
     def _populate_profile(self, user: dict) -> None:
-        self.prof_name.set(user.get("HoTen") or "")
+        role = user.get("VaiTro") or "SinhVien"
+        is_admin = role == "QuanTriVien"
+        self._apply_role_profile_layout(is_admin)
+
+        name = user.get("HoTen") or ""
+        email = user.get("Email") or ""
+        initials = "".join(p[0] for p in name.split()[:2]).upper() or ("QT" if is_admin else "SV")
+
+        self.prof_name.set(name)
+        self.prof_email_display.set(email)
         self.prof_mssv.set(user.get("MaSinhVien") or "")
         self.prof_phone.set(user.get("SoDienThoai") or "")
         self.prof_avatar.set(user.get("AnhDaiDien") or "")
         self.prof_bio.set(user.get("GioiThieu") or "")
 
+        if is_admin:
+            self.adm_avatar_lbl.configure(text=initials)
+            self.adm_hero_name.configure(text=name or "Quản trị viên Hệ thống")
+            self.adm_hero_email.configure(text=email or "-")
+            self.prof_cascade_err_lbl.config(text="")
+            return
+
+        self.sv_avatar_lbl.configure(text=initials)
+        self.sv_hero_name.configure(text=name or "Sinh viên")
+
         priv = user.get("CaiDatRiengTu") or {}
-        self.priv_sdt.set(priv.get("hienSdt", "BanBe"))
-        self.priv_email.set(priv.get("hienEmail", "CongDong"))
-        self.priv_post.set(priv.get("hienBaiViet", "CongDong"))
+        self.priv_sdt.set(_PRIVACY_LABELS.get(priv.get("hienSdt", "BanBe"), _PRIVACY_LABELS["BanBe"]))
+        self.priv_email.set(_PRIVACY_LABELS.get(priv.get("hienEmail", "CongDong"), _PRIVACY_LABELS["CongDong"]))
+        self.priv_post.set(_PRIVACY_LABELS.get(priv.get("hienBaiViet", "CongDong"), _PRIVACY_LABELS["CongDong"]))
 
         self.prof_cascade_err_lbl.config(text="")
         chain = user.get("community_chain") or []
         if chain:
             chain_text = " › ".join(item.get("TenCongDong", "") for item in chain)
-            self.prof_chain_lbl.config(text=f"Chuỗi cộng đồng: {chain_text}")
+            self.prof_chain_lbl.configure(text=chain_text)
             self.prof_cascade.load_roots([int(item["MaCongDong"]) for item in chain], auto_select=False)
         else:
-            self.prof_chain_lbl.config(text="Chuỗi cộng đồng: (Chưa gắn lớp)")
+            self.prof_chain_lbl.configure(text="Chưa gắn lớp sinh hoạt")
             self.prof_cascade.load_roots(auto_select=False)
 
+    # =========================================================================
+    # API ACTIONS
+    # =========================================================================
     def _handle_login(self) -> None:
         email = self.login_email.get().strip()
         pw = self.login_pw.get()
@@ -577,7 +1188,8 @@ class Module01View(ttk.Frame):
             self.access_token = ""
             self.current_user = None
             self._refresh_session_ui()
-            self.notebook.select(self.login_tab)
+            if not self._embedded_shell:
+                self.notebook.select(self.login_tab)
             self._set_status("Đã đăng xuất khỏi hệ thống.", False)
             if callable(self.on_logout):
                 self.on_logout()
@@ -645,7 +1257,7 @@ class Module01View(ttk.Frame):
             if status == 200 and data.get("user"):
                 self.current_user = data["user"]
                 self._populate_profile(self.current_user)
-                self._set_status("Đã tải lại thông tin hồ sơ.", False)
+                self._set_status("Đã tải lại thông tin tài khoản.", False)
             else:
                 self._set_status(data.get("detail", f"Không tải được hồ sơ (HTTP {status})."), True)
 
@@ -654,21 +1266,29 @@ class Module01View(ttk.Frame):
     def _handle_save_profile(self) -> None:
         if not self.access_token:
             return
-        lop_id = self.prof_cascade.get_selected_lop_id()
-        payload = {
-            "ho_ten": self.prof_name.get().strip(),
-            "ma_sinh_vien": self.prof_mssv.get().strip(),
-            "so_dien_thoai": self.prof_phone.get().strip(),
-            "anh_dai_dien": self.prof_avatar.get().strip(),
-            "gioi_thieu": self.prof_bio.get().strip(),
-            "cai_dat_rieng_tu": {
-                "hienSdt": self.priv_sdt.get(),
-                "hienEmail": self.priv_email.get(),
-                "hienBaiViet": self.priv_post.get(),
-            },
-        }
-        if lop_id is not None:
-            payload["ma_lop"] = lop_id
+        if self._is_admin_profile:
+            payload: dict[str, object] = {
+                "ho_ten": self.prof_name.get().strip(),
+                "so_dien_thoai": self.prof_phone.get().strip(),
+                "anh_dai_dien": self.prof_avatar.get().strip(),
+                "gioi_thieu": self.prof_bio.get().strip(),
+            }
+        else:
+            lop_id = self.prof_cascade.get_selected_lop_id()
+            payload = {
+                "ho_ten": self.prof_name.get().strip(),
+                "ma_sinh_vien": self.prof_mssv.get().strip(),
+                "so_dien_thoai": self.prof_phone.get().strip(),
+                "anh_dai_dien": self.prof_avatar.get().strip(),
+                "gioi_thieu": self.prof_bio.get().strip(),
+                "cai_dat_rieng_tu": {
+                    "hienSdt": _LABEL_TO_PRIVACY.get(self.priv_sdt.get(), self.priv_sdt.get()),
+                    "hienEmail": _LABEL_TO_PRIVACY.get(self.priv_email.get(), self.priv_email.get()),
+                    "hienBaiViet": _LABEL_TO_PRIVACY.get(self.priv_post.get(), self.priv_post.get()),
+                },
+            }
+            if lop_id is not None:
+                payload["ma_lop"] = lop_id
 
         base = self.get_server_url()
         tok = self.access_token
