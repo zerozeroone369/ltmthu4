@@ -183,6 +183,60 @@ def count_active_children(community_id: int) -> int:
         return int(cur.fetchone()["cnt"])
 
 
+def count_all_children(community_id: int) -> int:
+    """Count all direct children (active or inactive) under community_id."""
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            """
+            SELECT COUNT(*)::int AS cnt
+            FROM "CongDong"
+            WHERE "MaCongDongCha" = %s
+            """,
+            (community_id,),
+        )
+        return int(cur.fetchone()["cnt"])
+
+
+def count_linked_records(community_id: int) -> dict[str, int]:
+    """Count rows in dependent tables referencing this CongDong unit."""
+    checks = (
+        ("sinh viên", 'SELECT COUNT(*)::int AS cnt FROM "NguoiDung" WHERE "MaLop" = %s'),
+        ("bài viết", 'SELECT COUNT(*)::int AS cnt FROM "BaiViet" WHERE "MaCongDong" = %s'),
+        ("môn học", 'SELECT COUNT(*)::int AS cnt FROM "MonHoc" WHERE "MaTruong" = %s'),
+        ("tài liệu", 'SELECT COUNT(*)::int AS cnt FROM "TaiLieu" WHERE "MaCongDong" = %s'),
+        ("câu hỏi Q&A", 'SELECT COUNT(*)::int AS cnt FROM "CauHoi" WHERE "MaCongDong" = %s'),
+        ("nhóm học", 'SELECT COUNT(*)::int AS cnt FROM "NhomHoc" WHERE "MaCongDong" = %s'),
+        ("tin Campus", 'SELECT COUNT(*)::int AS cnt FROM "TinTruong" WHERE "MaCongDong" = %s'),
+    )
+    linked: dict[str, int] = {}
+    with get_conn() as conn, conn.cursor() as cur:
+        for label, sql in checks:
+            cur.execute(sql, (community_id,))
+            cnt = int(cur.fetchone()["cnt"])
+            if cnt > 0:
+                linked[label] = cnt
+    return linked
+
+
+def hard_delete_community(community_id: int) -> dict | None:
+    """Permanently delete a single leaf CongDong row with no dependent records."""
+    with get_conn() as conn, conn.cursor() as cur:
+        try:
+            cur.execute(
+                f'DELETE FROM "CongDong" WHERE "MaCongDong" = %s RETURNING {_COMMUNITY_COLS}',
+                (community_id,),
+            )
+            row = cur.fetchone()
+            conn.commit()
+            return row
+        except psycopg.errors.ForeignKeyViolation as exc:
+            conn.rollback()
+            raise ValueError("COMMUNITY_IN_USE") from exc
+        except psycopg.errors.Error as exc:
+            conn.rollback()
+            raise ValueError(str(exc)) from exc
+
+
 def create_community(data: dict) -> dict:
     """Insert a new CongDong unit and return the persisted row."""
     with get_conn() as conn, conn.cursor() as cur:

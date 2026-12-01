@@ -279,3 +279,42 @@ def admin_deactivate_community(community_id: int, cascade: bool = False) -> dict
         "community": primary,
         "affected_count": len(affected),
     }
+
+
+def admin_hard_delete_community(community_id: int) -> dict:
+    """Permanently remove a CongDong unit when it has no child units and no dependent records."""
+    existing = model.get_community_by_id(community_id)
+    if not existing:
+        raise HTTPException(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
+
+    child_cnt = model.count_all_children(community_id)
+    if child_cnt > 0:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Đơn vị vẫn còn {child_cnt} đơn vị cấp con. Vui lòng xóa hết các đơn vị cấp con trước.",
+        )
+
+    linked = model.count_linked_records(community_id)
+    if linked:
+        summary = ", ".join(f"{cnt} {label}" for label, cnt in linked.items())
+        raise HTTPException(
+            status_code=409,
+            detail=f"Không thể xóa vĩnh viễn vì đơn vị đang gắn với dữ liệu ({summary}). Hãy dùng 'Tạm ngưng' thay thế.",
+        )
+
+    try:
+        deleted = model.hard_delete_community(community_id)
+    except ValueError as exc:
+        if "COMMUNITY_IN_USE" in str(exc):
+            raise HTTPException(
+                status_code=409,
+                detail="Không thể xóa vĩnh viễn vì đơn vị đang được tham chiếu bởi dữ liệu khác.",
+            ) from exc
+        raise HTTPException(status_code=400, detail=f"Không thể xóa đơn vị: {exc}") from exc
+
+    return {
+        "ok": True,
+        "deleted": True,
+        "message": f"Đã xóa vĩnh viễn đơn vị '{existing['TenCongDong']}' (#{community_id}).",
+        "community": deleted or existing,
+    }
