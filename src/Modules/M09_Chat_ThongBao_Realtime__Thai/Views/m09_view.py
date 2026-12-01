@@ -1,4 +1,4 @@
-"""Modern Inbox + Bubble Chat Realtime & Notifications UI for M09."""
+"""Minimalist Apple Messages / Linear-style Realtime Chat & Notifications UI for M09."""
 from __future__ import annotations
 
 import json
@@ -8,27 +8,34 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable
 
+import customtkinter as ctk
 from websockets.exceptions import InvalidStatus, WebSocketException
 from websockets.sync.client import connect
 
-from client_ui import PALETTE, UI_FONT, FlatButton, format_relative_time, release_tk_variables
+from client_ui import (
+    PALETTE,
+    UI_FONT,
+    format_relative_time,
+    release_tk_variables,
+    ui_font,
+)
 from src.Shared.client_api import ApiError, path_segment, query_path, request_json
 
 _NOTIF_TYPE_LABELS = {
-    "TinNhan": "💬 Tin nhắn",
-    "BinhLuan": "💭 Bình luận",
-    "TuongTac": "👍 Tương tác",
-    "KetBan": "🤝 Kết bạn",
-    "HoiDap": "❓ Hỏi đáp",
-    "NhomHoc": "👥 Nhóm học",
-    "Campus": "🎓 Campus",
-    "KiemDuyet": "🛡️ Kiểm duyệt",
-    "CanhBaoViPham": "⚠️ Cảnh báo",
+    "TinNhan": "Tin nhắn",
+    "BinhLuan": "Bình luận",
+    "TuongTac": "Tương tác",
+    "KetBan": "Kết bạn",
+    "HoiDap": "Hỏi đáp",
+    "NhomHoc": "Nhóm học",
+    "Campus": "Campus",
+    "KiemDuyet": "Kiểm duyệt",
+    "CanhBaoViPham": "Cảnh báo",
 }
 
 
 class Module09View(ttk.Frame):
-    """Messenger-style realtime chat with Inbox, conversation isolation & unread notifications."""
+    """Minimalist Messenger-style realtime chat & notifications with conversation isolation."""
 
     def __init__(
         self,
@@ -38,13 +45,15 @@ class Module09View(ttk.Frame):
         server_url_provider: Callable[[], str] | None = None,
         get_current_user: Callable[[], dict | None] | None = None,
         on_unread_count_changed: Callable[[int], None] | None = None,
+        embedded_shell: bool = False,
     ):
-        super().__init__(parent, padding=10)
+        super().__init__(parent)
         self.server_url = server_url
         self.token_provider = token_provider or (lambda: "")
         self.server_url_provider = server_url_provider or (lambda: self.server_url)
         self._get_current_user = get_current_user or (lambda: None)
         self._on_unread_count_changed = on_unread_count_changed
+        self._embedded_shell = embedded_shell
 
         self._events: queue.Queue = queue.Queue()
         self._outgoing: queue.Queue = queue.Queue()
@@ -58,8 +67,7 @@ class Module09View(ttk.Frame):
         self._ws_target_token: str = ""
         self._session_seq = 0
 
-        # Inbox & Conversation tracking
-        self._inbox_entries: list[dict] = []  # {"kind": "user"|"group", "id": int, "name": str, "sub": str}
+        self._inbox_entries: list[dict] = []
         self._unread_by_conv: dict[tuple[str, int], int] = {}
         self._active_conv: tuple[str, int] | None = None
         self._active_conv_title: str = ""
@@ -85,282 +93,407 @@ class Module09View(ttk.Frame):
         self._clear_queue(self._events)
         release_tk_variables(self)
 
-    def _build_ui(self) -> None:
-        self.status_var = tk.StringVar(value="Đang chuẩn bị kết nối tin nhắn trực tuyến...")
+    def destroy(self) -> None:
+        self._cleanup_resources()
+        super().destroy()
 
-        self.tabs = ttk.Notebook(self)
-        self.tabs.pack(fill="both", expand=True)
-        self.chat_tab = ttk.Frame(self.tabs, padding=6)
-        self.notifications_tab = ttk.Frame(self.tabs, padding=8)
-        self.tabs.add(self.chat_tab, text="💬 Trò chuyện Realtime")
-        self.tabs.add(self.notifications_tab, text="🔔 Thông báo")
+    def _build_ui(self) -> None:
+        self.status_var = tk.StringVar(value="")
+
+        root_bg = ctk.CTkFrame(self, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        root_bg.pack(fill="both", expand=True)
+
+        # Clean Segmented Subbar
+        subbar = ctk.CTkFrame(root_bg, fg_color=PALETTE["bg_app"], corner_radius=0)
+        subbar.pack(fill="x")
+        sub_in = ctk.CTkFrame(subbar, fg_color="transparent")
+        sub_in.pack(fill="x", padx=22, pady=10)
+
+        self.tab_segment = ctk.CTkSegmentedButton(
+            sub_in,
+            values=["Tin nhắn", "Thông báo"],
+            command=self._switch_subtab,
+            fg_color=PALETTE["bg_subtle"],
+            selected_color="#FFFFFF",
+            selected_hover_color="#FFFFFF",
+            unselected_color=PALETTE["bg_subtle"],
+            unselected_hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            corner_radius=9,
+            height=32,
+            width=220,
+            font=ui_font(12, "bold"),
+        )
+        self.tab_segment.set("Tin nhắn")
+        self.tab_segment.pack(side="left")
+
+        ctk.CTkLabel(
+            sub_in,
+            textvariable=self.status_var,
+            font=ui_font(11),
+            text_color=PALETTE["text_light"],
+        ).pack(side="right")
+
+        ctk.CTkFrame(root_bg, fg_color=PALETTE["border"], height=1, corner_radius=0).pack(fill="x")
+
+        stage = ctk.CTkFrame(root_bg, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        stage.pack(fill="both", expand=True)
+
+        self.chat_tab = ctk.CTkFrame(stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        self.notifications_tab = ctk.CTkFrame(stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+
         self._build_chat()
         self._build_notifications()
+        self._switch_subtab("Tin nhắn")
+
+    def _switch_subtab(self, name: str) -> None:
+        if name == "Thông báo":
+            self.chat_tab.pack_forget()
+            self.notifications_tab.pack(fill="both", expand=True)
+        else:
+            self.notifications_tab.pack_forget()
+            self.chat_tab.pack(fill="both", expand=True)
+
+    def show_notifications_tab(self) -> None:
+        self.tab_segment.set("Thông báo")
+        self._switch_subtab("Thông báo")
+        self.load_notifications()
 
     def _build_chat(self) -> None:
-        split = tk.Frame(self.chat_tab, bg=PALETTE["bg_card"])
-        split.pack(fill="both", expand=True)
+        split = ctk.CTkFrame(self.chat_tab, fg_color="transparent")
+        split.pack(fill="both", expand=True, padx=18, pady=14)
 
-        # LEFT: Inbox (Friends & Study Groups)
-        left = tk.Frame(
+        # LEFT: Rounded Inbox List
+        left = ctk.CTkFrame(
             split,
-            bg=PALETTE["bg_subtle"],
-            width=278,
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
-            padx=8,
-            pady=8,
+            fg_color="#FFFFFF",
+            width=276,
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
         )
-        left.pack(side="left", fill="y", padx=(0, 10))
+        left.pack(side="left", fill="y", padx=(0, 12))
         left.pack_propagate(False)
 
-        inbox_hdr = tk.Frame(left, bg=PALETTE["bg_subtle"])
-        inbox_hdr.pack(fill="x", pady=(0, 6))
-        tk.Label(
+        left_in = ctk.CTkFrame(left, fg_color="transparent")
+        left_in.pack(fill="both", expand=True, padx=10, pady=12)
+
+        inbox_hdr = ctk.CTkFrame(left_in, fg_color="transparent")
+        inbox_hdr.pack(fill="x", padx=4, pady=(0, 8))
+        ctk.CTkLabel(
             inbox_hdr,
-            text="Hộp thoại (Bạn bè & Nhóm)",
-            bg=PALETTE["bg_subtle"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 10, "bold"),
+            text="Hội thoại",
+            font=ui_font(14, "bold"),
+            text_color=PALETTE["text_main"],
         ).pack(side="left")
-        ref_lbl = tk.Label(
+        ctk.CTkButton(
             inbox_hdr,
-            text="🔄",
-            bg=PALETTE["bg_subtle"],
-            fg=PALETTE["primary"],
-            font=(UI_FONT, 10, "bold"),
-            cursor="hand2",
-        )
-        ref_lbl.pack(side="right")
-        ref_lbl.bind("<Button-1>", lambda _e: self.load_inbox())
+            text="Làm mới",
+            command=self.load_inbox,
+            fg_color="transparent",
+            hover_color=PALETTE["bg_subtle"],
+            text_color=PALETTE["text_muted"],
+            font=ui_font(11, "bold"),
+            corner_radius=7,
+            height=24,
+            width=64,
+        ).pack(side="right")
 
         self.inbox_search_var = tk.StringVar()
         self.inbox_search_var.trace_add("write", lambda *_a: self._render_inbox())
-        ttk.Entry(left, textvariable=self.inbox_search_var).pack(fill="x", pady=(0, 6))
+        ctk.CTkEntry(
+            left_in,
+            textvariable=self.inbox_search_var,
+            placeholder_text="Tìm bạn bè hoặc nhóm...",
+            height=34,
+            corner_radius=9,
+            fg_color=PALETTE["bg_subtle"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12),
+        ).pack(fill="x", pady=(0, 8))
 
-        inbox_wrap = tk.Frame(left, bg=PALETTE["bg_subtle"])
-        inbox_wrap.pack(fill="both", expand=True)
-        self.inbox_tree = ttk.Treeview(inbox_wrap, columns=("title",), show="headings", selectmode="browse")
-        self.inbox_tree.heading("title", text="Chọn cuộc trò chuyện")
-        self.inbox_tree.column("title", width=230)
-        sb_in = ttk.Scrollbar(inbox_wrap, orient="vertical", command=self.inbox_tree.yview)
-        self.inbox_tree.configure(yscrollcommand=sb_in.set)
-        self.inbox_tree.pack(side="left", fill="both", expand=True)
-        sb_in.pack(side="right", fill="y")
-        self.inbox_tree.bind("<<TreeviewSelect>>", self._on_inbox_select)
+        self.inbox_list = ctk.CTkScrollableFrame(
+            left_in,
+            fg_color="transparent",
+            corner_radius=0,
+            scrollbar_button_color=PALETTE["border_strong"],
+        )
+        self.inbox_list.pack(fill="both", expand=True)
 
-        # Compact fallback open-by-ID row
-        quick_box = ttk.LabelFrame(left, text="Mở nhanh theo Mã ID", padding=6)
-        quick_box.pack(fill="x", pady=(8, 0))
-        r1 = ttk.Frame(quick_box)
-        r1.pack(fill="x")
+        # Quiet manual ID opener at bottom
+        ctk.CTkFrame(left_in, fg_color=PALETTE["border"], height=1).pack(fill="x", pady=(8, 8))
+        quick = ctk.CTkFrame(left_in, fg_color="transparent")
+        quick.pack(fill="x")
         self.target_type_var = tk.StringVar(value="Người dùng")
-        ttk.Combobox(
-            r1,
-            textvariable=self.target_type_var,
-            values=("Người dùng", "Nhóm học"),
-            state="readonly",
-            width=11,
-        ).pack(side="left", padx=(0, 4))
+        ctk.CTkOptionMenu(
+            quick,
+            variable=self.target_type_var,
+            values=["Người dùng", "Nhóm học"],
+            fg_color=PALETTE["bg_subtle"],
+            button_color=PALETTE["bg_hover"],
+            button_hover_color=PALETTE["border_strong"],
+            text_color=PALETTE["text_main"],
+            dropdown_fg_color="#FFFFFF",
+            dropdown_hover_color=PALETTE["bg_subtle"],
+            dropdown_text_color=PALETTE["text_main"],
+            corner_radius=8,
+            height=30,
+            width=102,
+            font=ui_font(11),
+        ).pack(side="left", padx=(0, 5))
         self.target_id_var = tk.StringVar()
-        id_entry = ttk.Entry(r1, textvariable=self.target_id_var, width=8)
-        id_entry.pack(side="left", fill="x", expand=True, padx=(0, 4))
-        id_entry.bind("<Return>", lambda _e: self._open_from_manual_id())
-        ttk.Button(r1, text="Mở", command=self._open_from_manual_id, width=5).pack(side="left")
+        id_ent = ctk.CTkEntry(
+            quick,
+            textvariable=self.target_id_var,
+            placeholder_text="Mã ID",
+            height=30,
+            width=66,
+            corner_radius=8,
+            fg_color=PALETTE["bg_subtle"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(11),
+        )
+        id_ent.pack(side="left", fill="x", expand=True, padx=(0, 5))
+        id_ent.bind("<Return>", lambda _e: self._open_from_manual_id())
+        ctk.CTkButton(
+            quick,
+            text="Mở",
+            command=self._open_from_manual_id,
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(11, "bold"),
+            corner_radius=8,
+            height=30,
+            width=44,
+        ).pack(side="left")
 
-        # RIGHT: Active Conversation Panel
-        right = tk.Frame(
+        # RIGHT: Clean Chat Surface
+        right = ctk.CTkFrame(
             split,
-            bg=PALETTE["bg_card"],
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
         )
         right.pack(side="left", fill="both", expand=True)
 
-        conv_hdr = tk.Frame(right, bg=PALETTE["bg_subtle"], padx=12, pady=8)
-        conv_hdr.pack(fill="x")
-        self.conv_title_lbl = tk.Label(
+        conv_hdr = ctk.CTkFrame(right, fg_color="transparent")
+        conv_hdr.pack(fill="x", padx=16, pady=12)
+
+        self.conv_title_lbl = ctk.CTkLabel(
             conv_hdr,
-            text="Chọn một người bạn hoặc nhóm học ở danh sách bên trái",
-            bg=PALETTE["bg_subtle"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 11, "bold"),
+            text="Chọn cuộc trò chuyện",
+            font=ui_font(14, "bold"),
+            text_color=PALETTE["text_main"],
         )
         self.conv_title_lbl.pack(side="left")
 
-        ws_right = tk.Frame(conv_hdr, bg=PALETTE["bg_subtle"])
+        ws_right = ctk.CTkFrame(conv_hdr, fg_color="transparent")
         ws_right.pack(side="right")
-        self.ws_pill = tk.Label(
+        self.ws_pill = ctk.CTkLabel(
             ws_right,
             text="● Đang kết nối...",
-            bg=PALETTE["warning_bg"],
-            fg=PALETTE["warning"],
-            font=(UI_FONT, 8, "bold"),
-            padx=8,
+            fg_color=PALETTE["warning_bg"],
+            text_color=PALETTE["warning"],
+            font=ui_font(11, "bold"),
+            corner_radius=999,
+            padx=10,
             pady=3,
         )
-        self.ws_pill.pack(side="left", padx=(0, 6))
-        FlatButton(
+        self.ws_pill.pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
             ws_right,
-            "Kết nối lại",
-            self.connect_websocket,
-            bg="#ffffff",
-            hover_bg="#e2e8f0",
-            fg=PALETTE["text_main"],
-            border_color=PALETTE["border_strong"],
-            font=(UI_FONT, 8, "bold"),
-            padx=8,
-            pady=3,
+            text="Kết nối lại",
+            command=self.connect_websocket,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_muted"],
+            font=ui_font(11, "bold"),
+            corner_radius=8,
+            height=28,
+            width=82,
         ).pack(side="left")
 
-        tk.Frame(right, bg=PALETTE["border"], height=1).pack(fill="x")
+        ctk.CTkFrame(right, fg_color=PALETTE["border"], height=1).pack(fill="x")
 
-        chat_body = tk.Frame(right, bg="#ffffff")
-        chat_body.pack(fill="both", expand=True)
+        chat_body = tk.Frame(right, bg="#FFFFFF")
+        chat_body.pack(fill="both", expand=True, padx=4)
         self.chat_text = tk.Text(
             chat_body,
             wrap="word",
             state="disabled",
             height=18,
-            bg="#ffffff",
+            bg="#FFFFFF",
             fg=PALETTE["text_main"],
-            font=(UI_FONT, 10),
+            font=(UI_FONT, 11),
             relief="flat",
+            highlightthickness=0,
             padx=14,
             pady=12,
-            spacing1=2,
-            spacing3=4,
+            spacing1=3,
+            spacing3=5,
         )
         scrollbar = ttk.Scrollbar(chat_body, orient="vertical", command=self.chat_text.yview)
         self.chat_text.configure(yscrollcommand=scrollbar.set)
         self.chat_text.pack(side="left", fill="both", expand=True)
         scrollbar.pack(side="right", fill="y")
 
-        # Configure clean chat bubble tags
+        # Refined monochrome Apple/Linear chat bubbles
         self.chat_text.tag_configure(
             "me_meta",
             justify="right",
             foreground=PALETTE["text_light"],
-            font=(UI_FONT, 8),
-            rmargin=6,
-            spacing1=6,
+            font=(UI_FONT, 9),
+            rmargin=8,
+            spacing1=8,
         )
         self.chat_text.tag_configure(
             "me_bubble",
             justify="right",
-            background="#dbeafe",
-            foreground="#1e3a8a",
-            font=(UI_FONT, 10),
-            lmargin1=140,
-            lmargin2=140,
-            rmargin=6,
-            spacing1=4,
-            spacing3=6,
+            background="#18181B",
+            foreground="#FFFFFF",
+            font=(UI_FONT, 11),
+            lmargin1=160,
+            lmargin2=160,
+            rmargin=8,
+            spacing1=5,
+            spacing3=7,
         )
         self.chat_text.tag_configure(
             "other_meta",
             justify="left",
             foreground=PALETTE["text_muted"],
-            font=(UI_FONT, 8, "bold"),
-            lmargin1=6,
-            spacing1=6,
+            font=(UI_FONT, 9, "bold"),
+            lmargin1=8,
+            spacing1=8,
         )
         self.chat_text.tag_configure(
             "other_bubble",
             justify="left",
-            background="#f1f5f9",
-            foreground=PALETTE["text_main"],
-            font=(UI_FONT, 10),
-            lmargin1=6,
-            lmargin2=6,
-            rmargin=140,
-            spacing1=4,
-            spacing3=6,
+            background="#F4F4F5",
+            foreground="#111113",
+            font=(UI_FONT, 11),
+            lmargin1=8,
+            lmargin2=8,
+            rmargin=160,
+            spacing1=5,
+            spacing3=7,
         )
         self.chat_text.tag_configure(
             "system_msg",
             justify="center",
             foreground=PALETTE["text_light"],
-            font=(UI_FONT, 9, "italic"),
-            spacing1=10,
-            spacing3=10,
+            font=(UI_FONT, 10),
+            spacing1=16,
+            spacing3=16,
         )
 
-        tk.Frame(right, bg=PALETTE["border"], height=1).pack(fill="x")
-        composer = tk.Frame(right, bg=PALETTE["bg_subtle"], padx=10, pady=8)
-        composer.pack(fill="x")
+        ctk.CTkFrame(right, fg_color=PALETTE["border"], height=1).pack(fill="x")
+        composer = ctk.CTkFrame(right, fg_color="transparent")
+        composer.pack(fill="x", padx=14, pady=10)
+
         self.message_var = tk.StringVar()
-        entry = ttk.Entry(composer, textvariable=self.message_var)
+        entry = ctk.CTkEntry(
+            composer,
+            textvariable=self.message_var,
+            placeholder_text="Nhập tin nhắn...",
+            height=38,
+            corner_radius=19,
+            fg_color=PALETTE["bg_subtle"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(13),
+        )
         entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         entry.bind("<Return>", lambda _event: self.send_message())
-        FlatButton(
+        ctk.CTkButton(
             composer,
-            "Gửi ➤",
-            self.send_message,
-            bg=PALETTE["primary"],
-            hover_bg=PALETTE["primary_hover"],
-            font=(UI_FONT, 9, "bold"),
-            padx=14,
-            pady=6,
-        ).pack(side="left")
-
-        status_bar = tk.Frame(self.chat_tab, bg=PALETTE["bg_card"])
-        status_bar.pack(fill="x", pady=(4, 0))
-        tk.Label(
-            status_bar,
-            textvariable=self.status_var,
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_muted"],
-            font=(UI_FONT, 9),
+            text="Gửi",
+            command=self.send_message,
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=19,
+            height=38,
+            width=74,
         ).pack(side="left")
 
     def _build_notifications(self) -> None:
-        controls = tk.Frame(self.notifications_tab, bg=PALETTE["bg_card"])
-        controls.pack(fill="x", pady=(0, 8))
-        FlatButton(
+        wrap = ctk.CTkFrame(self.notifications_tab, fg_color="transparent")
+        wrap.pack(fill="both", expand=True, padx=18, pady=14)
+
+        card = ctk.CTkFrame(
+            wrap,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        card.pack(fill="both", expand=True)
+
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="both", expand=True, padx=16, pady=14)
+
+        controls = ctk.CTkFrame(inner, fg_color="transparent")
+        controls.pack(fill="x", pady=(0, 12))
+        ctk.CTkButton(
             controls,
-            "🔄 Làm mới",
-            self.load_notifications,
-            bg=PALETTE["bg_subtle"],
-            hover_bg="#e2e8f0",
-            fg=PALETTE["text_main"],
-            border_color=PALETTE["border_strong"],
-            font=(UI_FONT, 9, "bold"),
-            padx=10,
-            pady=5,
+            text="Làm mới",
+            command=self.load_notifications,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12),
+            corner_radius=8,
+            height=32,
+            width=82,
         ).pack(side="left", padx=(0, 8))
-        FlatButton(
+        ctk.CTkButton(
             controls,
-            "✓ Đánh dấu đã đọc",
-            self.mark_selected_read,
-            bg=PALETTE["student_soft"],
-            hover_bg="#dbeafe",
-            fg=PALETTE["primary"],
-            border_color="#bfdbfe",
-            font=(UI_FONT, 9, "bold"),
-            padx=10,
-            pady=5,
+            text="Đánh dấu đã đọc",
+            command=self.mark_selected_read,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12, "bold"),
+            corner_radius=8,
+            height=32,
+            width=126,
         ).pack(side="left", padx=(0, 8))
-        FlatButton(
+        ctk.CTkButton(
             controls,
-            "✓✓ Đọc tất cả",
-            self.mark_all_read,
-            bg=PALETTE["primary"],
-            hover_bg=PALETTE["primary_hover"],
-            font=(UI_FONT, 9, "bold"),
-            padx=10,
-            pady=5,
-        ).pack(side="left", padx=(0, 12))
+            text="Đọc tất cả",
+            command=self.mark_all_read,
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=8,
+            height=32,
+            width=96,
+        ).pack(side="left", padx=(0, 14))
 
         self.unread_only_var = tk.BooleanVar(value=False)
-        ttk.Checkbutton(
+        ctk.CTkCheckBox(
             controls,
             text="Chỉ hiển thị chưa đọc",
             variable=self.unread_only_var,
             command=self._render_notifications_tree,
+            font=ui_font(12),
+            text_color=PALETTE["text_muted"],
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            border_color=PALETTE["border_strong"],
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=5,
         ).pack(side="left")
 
-        tree_wrap = ttk.Frame(self.notifications_tab)
+        tree_wrap = ttk.Frame(inner)
         tree_wrap.pack(fill="both", expand=True)
         self.notifications_tree = ttk.Treeview(
             tree_wrap,
@@ -368,16 +501,16 @@ class Module09View(ttk.Frame):
             show="headings",
         )
         for key, title, width in (
-            ("id", "#", 52),
-            ("type", "Phân loại", 120),
-            ("content", "Nội dung thông báo", 380),
+            ("id", "#", 48),
+            ("type", "Phân loại", 105),
+            ("content", "Nội dung", 390),
             ("actor", "Từ", 140),
             ("read", "Trạng thái", 95),
-            ("created", "Thời gian", 130),
+            ("created", "Thời gian", 125),
         ):
             self.notifications_tree.heading(key, text=title)
             self.notifications_tree.column(key, width=width, stretch=key in {"content"})
-        self.notifications_tree.tag_configure("unread", background="#eff6ff")
+        self.notifications_tree.tag_configure("unread", background=PALETTE["accent_soft"])
         sb_n = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.notifications_tree.yview)
         self.notifications_tree.configure(yscrollcommand=sb_n.set)
         self.notifications_tree.pack(side="left", fill="both", expand=True)
@@ -419,7 +552,8 @@ class Module09View(ttk.Frame):
             self._ws_target_token = token
         return server_url, token
 
-    def _clear_queue(self, q: queue.Queue) -> None:
+    @staticmethod
+    def _clear_queue(q: queue.Queue) -> None:
         while True:
             try:
                 q.get_nowait()
@@ -427,7 +561,6 @@ class Module09View(ttk.Frame):
                 break
 
     def close_websocket(self) -> None:
-        """Close active WebSocket asynchronously without blocking the Tk UI thread."""
         self._stop.set()
         self._ws_connected = False
         self._ws_session_key = None
@@ -445,14 +578,13 @@ class Module09View(ttk.Frame):
                 return
             self.ws_pill.configure(
                 text=f"● {text}",
-                bg=PALETTE["success_bg"] if connected else PALETTE["warning_bg"],
-                fg=PALETTE["success"] if connected else PALETTE["warning"],
+                fg_color=PALETTE["success_bg"] if connected else PALETTE["warning_bg"],
+                text_color=PALETTE["success"] if connected else PALETTE["warning"],
             )
         except tk.TclError:
             pass
 
     def on_session_changed(self) -> None:
-        """Restart WebSocket and reload inbox/notifications on login; wipe everything cleanly on logout."""
         self._session_seq += 1
         server_url, token = self._sync_ws_targets()
         if not token or not server_url:
@@ -463,16 +595,16 @@ class Module09View(ttk.Frame):
             self._active_conv = None
             self._active_conv_title = ""
             self._notifications_raw = []
-            self.inbox_tree.delete(*self.inbox_tree.get_children())
+            self._render_inbox()
             self.notifications_tree.delete(*self.notifications_tree.get_children())
             self.target_id_var.set("")
             self.message_var.set("")
-            self.conv_title_lbl.configure(text="Chọn một người bạn hoặc nhóm học ở danh sách bên trái")
+            self.conv_title_lbl.configure(text="Chọn cuộc trò chuyện")
             self.chat_text.configure(state="normal")
             self.chat_text.delete("1.0", "end")
             self.chat_text.configure(state="disabled")
             self._set_ws_pill(False, "Ngoại tuyến")
-            self.status_var.set("Chưa đăng nhập.")
+            self.status_var.set("")
             if callable(self._on_unread_count_changed):
                 self._on_unread_count_changed(0)
             return
@@ -554,14 +686,16 @@ class Module09View(ttk.Frame):
             except InvalidStatus as exc:
                 status_code = getattr(getattr(exc, "response", None), "status_code", None)
                 if not stop.is_set():
-                    self._events.put((req_seq, "socket_state", False, "Phiên không hợp lệ" if status_code in {401, 403} else "Đang thử kết nối lại"))
+                    self._events.put(
+                        (req_seq, "socket_state", False, "Phiên hết hạn" if status_code in {401, 403} else "Đang thử lại")
+                    )
                 if status_code in {401, 403}:
                     stop.set()
                     return
                 stop.wait(3)
             except (OSError, TimeoutError, ValueError, WebSocketException):
                 if not stop.is_set():
-                    self._events.put((req_seq, "socket_state", False, "Mất kết nối — thử lại..."))
+                    self._events.put((req_seq, "socket_state", False, "Đang kết nối lại..."))
                 stop.wait(3)
             finally:
                 with self._ws_lock:
@@ -583,7 +717,6 @@ class Module09View(ttk.Frame):
             elif kind == "socket_state":
                 self._ws_connected = item[2]
                 self._set_ws_pill(item[2], item[3])
-                self.status_var.set("Đã kết nối nhắn tin trực tuyến." if item[2] else item[3])
             elif kind == "error":
                 self.status_var.set(item[2])
             elif kind == "callback":
@@ -595,7 +728,6 @@ class Module09View(ttk.Frame):
             self._drain_after_id = self.after(120, self._drain_events)
 
     def load_inbox(self) -> None:
-        """Load Friends (M03) and Joined Study Groups (M06) into the left Inbox sidebar."""
         tok = self.token_provider().strip()
         base = self.server_url_provider().strip()
         if not tok or not base:
@@ -608,15 +740,13 @@ class Module09View(ttk.Frame):
             entries: list[dict] = []
             try:
                 fr = request_json(base, "GET", "/api/m03/friends", tok)
-                friend_rows = fr.get("friends") or []
-                for row in friend_rows:
+                for row in fr.get("friends") or []:
                     peer = row.get("peer") if isinstance(row.get("peer"), dict) else {}
                     other_id = peer.get("MaNguoiDung")
                     other_name = peer.get("HoTen")
                     if not other_id:
                         g_id, r_id = row.get("MaNguoiGui"), row.get("MaNguoiNhan")
                         other_id = r_id if (my_id and g_id == my_id) else g_id
-                        other_name = other_name or f"Bạn #{other_id}"
                     if other_id:
                         entries.append(
                             {
@@ -639,7 +769,7 @@ class Module09View(ttk.Frame):
                                 "kind": "group",
                                 "id": gid,
                                 "name": g.get("TenNhom") or f"Nhóm #{gid}",
-                                "sub": g.get("TenMonHoc") or "Nhóm học",
+                                "sub": g.get("TenMonHoc") or "Nhóm học tập",
                             }
                         )
             except ApiError:
@@ -654,57 +784,112 @@ class Module09View(ttk.Frame):
         self._render_inbox()
 
     def _render_inbox(self) -> None:
-        kw = self.inbox_search_var.get().strip().lower()
-        self.inbox_tree.delete(*self.inbox_tree.get_children())
-        for entry in self._inbox_entries:
-            label_match = f"{entry['name']} {entry['sub']}".lower()
-            if kw and kw not in label_match:
-                continue
-            key = (entry["kind"], entry["id"])
-            icon = "👥" if entry["kind"] == "group" else "👤"
-            unread = self._unread_by_conv.get(key, 0)
-            suffix = f"  ({unread} mới)" if unread > 0 else ""
-            iid = f"{entry['kind']}:{entry['id']}"
-            self.inbox_tree.insert("", "end", iid=iid, values=(f"{icon} {entry['name']}{suffix}",))
+        for child in self.inbox_list.winfo_children():
+            child.destroy()
 
-    def _on_inbox_select(self, _event=None) -> None:
-        sel = self.inbox_tree.selection()
-        if not sel:
+        kw = self.inbox_search_var.get().strip().lower() if hasattr(self, "inbox_search_var") else ""
+        filtered = [e for e in self._inbox_entries if not kw or kw in f"{e['name']} {e['sub']}".lower()]
+
+        if not filtered:
+            ctk.CTkLabel(
+                self.inbox_list,
+                text="Chưa có hội thoại.\nKết bạn hoặc tham gia nhóm học để bắt đầu nhắn tin.",
+                font=ui_font(11),
+                text_color=PALETTE["text_light"],
+                wraplength=210,
+                justify="center",
+            ).pack(pady=24)
             return
-        iid = sel[0]
-        kind, raw_id = iid.split(":", 1)
-        cid = int(raw_id)
-        found = next((e for e in self._inbox_entries if e["kind"] == kind and e["id"] == cid), None)
-        name = found["name"] if found else f"#{cid}"
-        self.open_conversation(kind, cid, name)
+
+        for entry in filtered:
+            key = (entry["kind"], entry["id"])
+            is_active = key == self._active_conv
+            unread = self._unread_by_conv.get(key, 0)
+
+            row = ctk.CTkFrame(
+                self.inbox_list,
+                fg_color=PALETTE["bg_sidebar_active"] if is_active else "transparent",
+                corner_radius=10,
+                cursor="hand2",
+            )
+            row.pack(fill="x", pady=2)
+            r_in = ctk.CTkFrame(row, fg_color="transparent")
+            r_in.pack(fill="x", padx=8, pady=7)
+
+            initials = "".join(p[0] for p in entry["name"].split()[:2]).upper() or ("NH" if entry["kind"] == "group" else "SV")
+            av = ctk.CTkLabel(
+                r_in,
+                text=initials,
+                fg_color=PALETTE["admin"] if entry["kind"] == "group" else PALETTE["primary"],
+                text_color="#FFFFFF",
+                font=ui_font(10, "bold"),
+                corner_radius=999,
+                width=30,
+                height=30,
+            )
+            av.pack(side="left", padx=(0, 9))
+
+            col = ctk.CTkFrame(r_in, fg_color="transparent")
+            col.pack(side="left", fill="x", expand=True)
+            nm_lbl = ctk.CTkLabel(
+                col,
+                text=entry["name"],
+                font=ui_font(12, "bold"),
+                text_color=PALETTE["text_main"],
+                anchor="w",
+            )
+            nm_lbl.pack(fill="x")
+            sub_lbl = ctk.CTkLabel(
+                col,
+                text=("Nhóm · " + entry["sub"]) if entry["kind"] == "group" else entry["sub"],
+                font=ui_font(10),
+                text_color=PALETTE["text_light"],
+                anchor="w",
+            )
+            sub_lbl.pack(fill="x")
+
+            if unread > 0:
+                ctk.CTkLabel(
+                    r_in,
+                    text=str(unread),
+                    fg_color=PALETTE["rose"],
+                    text_color="#FFFFFF",
+                    font=ui_font(10, "bold"),
+                    corner_radius=999,
+                    width=20,
+                    height=20,
+                ).pack(side="right")
+
+            click_cb = lambda _e, k=entry["kind"], cid=entry["id"], nm=entry["name"]: self.open_conversation(k, cid, nm)
+            for w in (row, r_in, av, col, nm_lbl, sub_lbl):
+                w.bind("<Button-1>", click_cb)
 
     def _open_from_manual_id(self) -> None:
         raw_id = self.target_id_var.get().strip()
         if not raw_id.isdecimal() or int(raw_id) < 1:
-            self.status_var.set("Mã người dùng/nhóm phải là số nguyên dương.")
+            self.status_var.set("Mã phải là số nguyên dương.")
             return
         kind = "group" if self.target_type_var.get() == "Nhóm học" else "user"
         self.open_conversation(kind, int(raw_id), "")
 
     def open_conversation(self, target_type: str, target_id: int, label: str = "") -> None:
-        """Open a 1-1 ('user') or study group ('group') conversation cleanly."""
         kind = "group" if target_type == "group" else "user"
-        self.tabs.select(self.chat_tab)
+        self.tab_segment.set("Tin nhắn")
+        self._switch_subtab("Tin nhắn")
         self.target_type_var.set("Nhóm học" if kind == "group" else "Người dùng")
         self.target_id_var.set(str(target_id))
         self._active_conv = (kind, int(target_id))
         self._unread_by_conv.pop(self._active_conv, None)
-        icon = "👥" if kind == "group" else "👤"
-        display_name = label or (f"Nhóm học #{target_id}" if kind == "group" else f"Người dùng #{target_id}")
-        self._active_conv_title = f"{icon} {display_name}"
-        self.conv_title_lbl.configure(text=self._active_conv_title)
+        display_name = label or (f"Nhóm học #{target_id}" if kind == "group" else f"Thành viên #{target_id}")
+        self._active_conv_title = display_name
+        self.conv_title_lbl.configure(text=display_name)
         self._render_inbox()
         self.load_history()
 
     def _target_parameters(self) -> tuple[str, int] | None:
         raw_id = self.target_id_var.get().strip()
         if not raw_id.isdecimal() or int(raw_id) < 1:
-            self.status_var.set("Chọn người bạn/nhóm học hoặc nhập mã số hợp lệ.")
+            self.status_var.set("Chọn hội thoại hoặc nhập mã ID hợp lệ.")
             return None
         target_type = self.target_type_var.get()
         return ("recipient_id" if target_type == "Người dùng" else "group_id", int(raw_id))
@@ -724,17 +909,17 @@ class Module09View(ttk.Frame):
             return
         items = response.get("items")
         if not isinstance(items, list):
-            self.status_var.set("Lịch sử tin nhắn từ máy chủ không hợp lệ.")
+            self.status_var.set("Lịch sử tin nhắn không hợp lệ.")
             return
         self.chat_text.configure(state="normal")
         self.chat_text.delete("1.0", "end")
         if not items:
-            self.chat_text.insert("end", "Chưa có tin nhắn nào. Hãy gửi lời chào đầu tiên!\n", "system_msg")
+            self.chat_text.insert("end", "Chưa có tin nhắn nào. Hãy gửi lời chào đầu tiên.\n", "system_msg")
         for message in items:
             if isinstance(message, dict):
                 self._append_message(message)
         self.chat_text.configure(state="disabled")
-        self.status_var.set(f"Đã tải {len(items)} tin nhắn.")
+        self.status_var.set(f"{len(items)} tin nhắn")
 
     def _my_user_id(self) -> int | None:
         me = self._get_current_user() or {}
@@ -784,7 +969,6 @@ class Module09View(ttk.Frame):
         if self._ws_connected:
             self._outgoing.put({"event": "chat_message", "payload": payload})
             self.message_var.set("")
-            self.status_var.set("Đang gửi tin nhắn...")
             return
 
         def sent(response: dict) -> None:
@@ -794,7 +978,6 @@ class Module09View(ttk.Frame):
                 self._append_message(message)
                 self.chat_text.configure(state="disabled")
             self.message_var.set("")
-            self.status_var.set("Đã gửi tin nhắn.")
 
         self._request_async("POST", "/api/m09/chat/send", payload, sent)
 
@@ -815,14 +998,12 @@ class Module09View(ttk.Frame):
                     self.chat_text.configure(state="normal")
                     self._append_message(message)
                     self.chat_text.configure(state="disabled")
-                self.status_var.set("Đã gửi.")
         elif event_type == "chat_message" and isinstance(payload, dict):
             conv_key = self._message_conversation_key(payload)
             if conv_key is not None and conv_key == self._active_conv:
                 self.chat_text.configure(state="normal")
                 self._append_message(payload)
                 self.chat_text.configure(state="disabled")
-                self.status_var.set("Có tin nhắn mới.")
             elif conv_key is not None:
                 self._unread_by_conv[conv_key] = self._unread_by_conv.get(conv_key, 0) + 1
                 if all((e["kind"], e["id"]) != conv_key for e in self._inbox_entries):
@@ -834,7 +1015,7 @@ class Module09View(ttk.Frame):
                 self.status_var.set(f"Tin nhắn mới từ {payload.get('sender_name', 'hội thoại khác')}")
         elif event_type in {"notification", "campus_post", "join_request"} and isinstance(payload, dict):
             content = payload.get("NoiDung") or payload.get("content") or ""
-            self.status_var.set(f"🔔 {content}" if content else "Bạn có thông báo mới.")
+            self.status_var.set(content if content else "Có thông báo mới.")
             self.load_notifications()
         elif event_type == "error" and isinstance(payload, dict):
             self.status_var.set(str(payload.get("detail", "Không thể gửi tin nhắn.")))
@@ -856,14 +1037,13 @@ class Module09View(ttk.Frame):
     def _show_notifications(self, response: dict) -> None:
         items = response.get("items")
         if not isinstance(items, list):
-            self.status_var.set("Danh sách thông báo không hợp lệ.")
             return
         self._notifications_raw = [n for n in items if isinstance(n, dict)]
         unread_count = sum(1 for n in self._notifications_raw if not n.get("DaDoc", False))
         if callable(self._on_unread_count_changed):
             self._on_unread_count_changed(unread_count)
         self._render_notifications_tree()
-        self.status_var.set(f"Thông báo: {unread_count} chưa đọc / {len(self._notifications_raw)} tổng.")
+        self.status_var.set(f"{unread_count} chưa đọc · {len(self._notifications_raw)} thông báo")
 
     def _render_notifications_tree(self) -> None:
         only_unread = self.unread_only_var.get()
@@ -883,7 +1063,7 @@ class Module09View(ttk.Frame):
                     type_lbl,
                     n.get("NoiDung", ""),
                     n.get("actor_name") or "",
-                    "Đã đọc" if is_read else "● Chưa đọc",
+                    "Đã đọc" if is_read else "Chưa đọc",
                     format_relative_time(n.get("NgayTao")),
                 ),
             )
@@ -891,7 +1071,7 @@ class Module09View(ttk.Frame):
     def mark_selected_read(self) -> None:
         selected = self.notifications_tree.selection()
         if not selected:
-            self.status_var.set("Chọn một thông báo để đánh dấu đã đọc.")
+            self.status_var.set("Chọn thông báo để đánh dấu đã đọc.")
             return
         notification_id = self.notifications_tree.item(selected[0], "values")[0]
         self._request_async(
@@ -902,7 +1082,9 @@ class Module09View(ttk.Frame):
         )
 
     def mark_all_read(self) -> None:
-        unread_ids = [int(n["MaThongBao"]) for n in self._notifications_raw if not n.get("DaDoc", False) and n.get("MaThongBao")]
+        unread_ids = [
+            int(n["MaThongBao"]) for n in self._notifications_raw if not n.get("DaDoc", False) and n.get("MaThongBao")
+        ]
         if not unread_ids:
             self.status_var.set("Tất cả thông báo đều đã đọc.")
             return
@@ -919,10 +1101,6 @@ class Module09View(ttk.Frame):
             self._events.put((req_seq, "callback", lambda _r: self.load_notifications(), {}))
 
         threading.Thread(target=worker, daemon=True).start()
-
-    def destroy(self) -> None:
-        self._cleanup_resources()
-        super().destroy()
 
 
 def _safe_close_ws(ws) -> None:

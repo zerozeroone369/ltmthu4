@@ -82,7 +82,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
 
         right = ttk.Frame(hdr)
         right.pack(side="right")
-        ttk.Button(right, text="🔄 Tải lại Cây 5 cấp", command=self.refresh_browser).pack(side="left")
+        ttk.Button(right, text="Tải lại", command=self.refresh_browser).pack(side="left")
 
         if not self._embedded_shell:
             self.status_lbl = ttk.Label(self, text="Sẵn sàng kết nối API /api/m02.", foreground="#475569")

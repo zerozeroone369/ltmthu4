@@ -1,7 +1,7 @@
 """
-App Desktop Client (Python Tkinter — KHÔNG phải trang Web).
-Giao diện Mạng xã hội Sinh viên gồm Cổng Đăng nhập (Sinh viên / Quản trị viên)
-và Workspace Sidebar tích hợp đủ 10 Module (M1–M10) kết nối Server FastAPI + WebSocket.
+App Desktop Client (Python Tkinter + CustomTkinter — KHÔNG phải trang Web).
+Giao diện Sáng tối giản kiểu Apple / Notion / Threads gồm Cổng Đăng nhập 2 vai trò
+(Sinh viên / Quản trị viên) và Workspace Sidebar sáng đồng bộ tích hợp đủ 10 Module (M1–M10).
 """
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ import tkinter as tk
 from tkinter import ttk
 import urllib.request
 
+import customtkinter as ctk
 from dotenv import load_dotenv
 
 from client_ui import (
@@ -23,6 +24,7 @@ from client_ui import (
     ServerSettingsDialog,
     apply_social_theme,
     release_tk_variables,
+    ui_font,
 )
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import http_json, run_async_tk
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.m01_view import Module01View
@@ -41,48 +43,48 @@ DEFAULT_SERVER = os.getenv("SERVER_URL", "https://ltmthu4.onrender.com")
 
 _NAV_GROUPS = [
     (
-        "MẠNG XÃ HỘI",
+        "KHÔNG GIAN",
         [
-            ("m08", "🏠  Bảng tin", "Bảng tin học thuật & cộng đồng"),
-            ("m03", "📝  Bài viết & Bạn bè", "Chia sẻ bài viết, bình luận & kết bạn"),
-            ("m09", "💬  Tin nhắn & Thông báo", "Trò chuyện trực tiếp & thông báo tức thì"),
+            ("m08", "Bảng tin", "Bảng tin học thuật và hoạt động cộng đồng"),
+            ("m03", "Bài viết & Bạn bè", "Đăng bài, tương tác và kết nối bạn học"),
+            ("m09", "Tin nhắn & Thông báo", "Trò chuyện trực tiếp và thông báo thời gian thực"),
         ],
     ),
     (
-        "HỌC TẬP & NHÀ TRƯỜNG",
+        "HỌC TẬP",
         [
-            ("m04", "📚  Kho tài liệu", "Tài liệu môn học, đề thi & đánh giá sao"),
-            ("m05", "❓  Hỏi đáp Q&A", "Thảo luận học thuật & giải đáp bài tập"),
-            ("m06", "👥  Nhóm học tập", "Tìm kiếm & sinh hoạt nhóm theo môn"),
-            ("m07", "🎓  Tin tức Campus", "Sự kiện, học bổng, thực tập & CLB"),
-            ("m02", "🏫  Cây cộng đồng", "Cấu trúc Trường → Khoa → Ngành → Khóa → Lớp"),
+            ("m04", "Kho tài liệu", "Tài liệu môn học, đề thi và đánh giá chất lượng"),
+            ("m05", "Hỏi đáp Q&A", "Thảo luận học thuật và bình chọn đáp án đúng"),
+            ("m06", "Nhóm học tập", "Tìm kiếm và sinh hoạt nhóm theo môn học"),
+            ("m07", "Tin tức Campus", "Sự kiện, học bổng, thực tập và câu lạc bộ"),
+            ("m02", "Cây cộng đồng", "Cấu trúc Trường → Khoa → Ngành → Khóa → Lớp"),
         ],
     ),
     (
-        "CÁ NHÂN",
+        "TÀI KHOẢN",
         [
-            ("m01", "👤  Hồ sơ & Bảo mật", "Thông tin cá nhân, đổi lớp & đổi mật khẩu"),
+            ("m01", "Hồ sơ & Bảo mật", "Thông tin cá nhân, lớp học và đổi mật khẩu"),
         ],
     ),
 ]
 
 _ADMIN_NAV_ITEMS = [
-    ("m10", "🛡️  Quản trị & Kiểm duyệt", "Quản lý tài khoản & xử lý báo cáo vi phạm"),
+    ("m10", "Quản trị & Kiểm duyệt", "Quản lý tài khoản và xử lý báo cáo vi phạm"),
 ]
 
 
-class MxhDesktopClient(tk.Tk):
-    """Cửa sổ chính StudentLife Desktop Client với Auth Gate 2 cổng & Sidebar MXH."""
+class MxhDesktopClient(ctk.CTk):
+    """Cửa sổ chính StudentLife Desktop Client theo phong cách Apple / Notion tối giản."""
 
     def __init__(self):
         super().__init__()
         self.title("StudentLife — Mạng Xã Hội Sinh Viên")
-        self.geometry("1220x780")
-        self.minsize(960, 640)
+        self.geometry("1260x800")
+        self.minsize(980, 650)
         apply_social_theme(self)
 
         self.url_var = tk.StringVar(value=DEFAULT_SERVER)
-        self.status_lbl = ttk.Label(self, text="Chưa kiểm tra")  # kept for compatibility
+        self.status_lbl = ttk.Label(self, text="Chưa kiểm tra")  # compatibility ref
         self._active_key = "m08"
         self._current_role = "SinhVien"
         self._current_portal = "student"
@@ -99,7 +101,7 @@ class MxhDesktopClient(tk.Tk):
             on_authenticated=self._handle_gate_authenticated,
             on_open_settings=self._open_server_settings,
         )
-        self.workspace = tk.Frame(self, bg=PALETTE["bg_app"])
+        self.workspace = ctk.CTkFrame(self, fg_color=PALETTE["bg_app"], corner_radius=0)
 
         self._build_workspace()
 
@@ -119,195 +121,219 @@ class MxhDesktopClient(tk.Tk):
         super().destroy()
 
     def _build_workspace(self) -> None:
-        topbar = tk.Frame(
-            self.workspace,
-            bg=PALETTE["bg_card"],
-            height=58,
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
-            padx=18,
-            pady=10,
-        )
-        topbar.pack(fill="x")
+        # Full-height Unified Light Sidebar (Apple / Notion layout)
+        sidebar_wrap = ctk.CTkFrame(self.workspace, fg_color=PALETTE["bg_sidebar"], width=242, corner_radius=0)
+        sidebar_wrap.pack(side="left", fill="y")
+        sidebar_wrap.pack_propagate(False)
 
-        left = tk.Frame(topbar, bg=PALETTE["bg_card"])
-        left.pack(side="left")
-        tk.Label(
-            left,
-            text="SL",
-            bg=PALETTE["primary"],
-            fg="#ffffff",
-            font=(UI_FONT, 11, "bold"),
-            padx=8,
-            pady=4,
-        ).pack(side="left")
-        tk.Label(
-            left,
-            text="  StudentLife",
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 13, "bold"),
-        ).pack(side="left")
-        self.context_pill = tk.Label(
-            left,
-            text="Không gian Sinh viên",
-            bg=PALETTE["student_soft"],
-            fg=PALETTE["primary"],
-            font=(UI_FONT, 9, "bold"),
-            padx=10,
-            pady=3,
-        )
-        self.context_pill.pack(side="left", padx=12)
+        # Crisp 1px vertical hairline separating sidebar from main canvas
+        ctk.CTkFrame(sidebar_wrap, fg_color=PALETTE["border"], width=1, corner_radius=0).pack(side="right", fill="y")
 
-        right = tk.Frame(topbar, bg=PALETTE["bg_card"])
-        right.pack(side="right")
+        sidebar_body = ctk.CTkFrame(sidebar_wrap, fg_color="transparent")
+        sidebar_body.pack(side="left", fill="both", expand=True, padx=12, pady=16)
 
-        self.ws_conn_badge = tk.Label(
-            right,
-            text="● Server OK",
-            bg=PALETTE["success_bg"],
-            fg=PALETTE["success"],
-            font=(UI_FONT, 9, "bold"),
-            padx=9,
-            pady=4,
-            cursor="hand2",
-        )
-        self.ws_conn_badge.pack(side="left", padx=(0, 8))
-        self.ws_conn_badge.bind("<Button-1>", lambda _e: self._open_server_settings())
+        # Workspace Brand Header
+        brand = ctk.CTkFrame(sidebar_body, fg_color="transparent")
+        brand.pack(fill="x", padx=6, pady=(0, 14))
+        mark = ctk.CTkFrame(brand, fg_color=PALETTE["primary"], corner_radius=8, width=28, height=28)
+        mark.pack(side="left")
+        mark.pack_propagate(False)
+        ctk.CTkLabel(mark, text="SL", font=ui_font(11, "bold"), text_color="#FFFFFF").pack(expand=True)
+        ctk.CTkLabel(
+            brand,
+            text="StudentLife",
+            font=ui_font(15, "bold"),
+            text_color=PALETTE["text_main"],
+        ).pack(side="left", padx=(9, 0))
 
-        self.notif_btn = FlatButton(
-            right,
-            "🔔 Thông báo",
-            self._open_notifications_page,
-            bg=PALETTE["bg_subtle"],
-            hover_bg="#e2e8f0",
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 9, "bold"),
-            padx=10,
-            pady=5,
-            border_color=PALETTE["border_strong"],
-        )
-        self.notif_btn.pack(side="left", padx=(0, 8))
-
-        self.avatar_lbl = tk.Label(
-            right,
-            text="SV",
-            bg=PALETTE["primary"],
-            fg="#ffffff",
-            font=(UI_FONT, 9, "bold"),
-            padx=8,
-            pady=4,
-            cursor="hand2",
-        )
-        self.avatar_lbl.pack(side="left")
-        self.avatar_lbl.bind("<Button-1>", lambda _e: self._select_page("m01"))
-
-        self.user_lbl = tk.Label(
-            right,
-            text="Chưa đăng nhập",
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 10, "bold"),
-            padx=8,
-            cursor="hand2",
-        )
-        self.user_lbl.pack(side="left", padx=(2, 10))
-        self.user_lbl.bind("<Button-1>", lambda _e: self._select_page("m01"))
-
-        FlatButton(
-            right,
-            "Đăng xuất",
-            self._handle_topbar_logout,
-            bg=PALETTE["danger_bg"],
-            hover_bg="#fecaca",
-            fg=PALETTE["danger"],
-            font=(UI_FONT, 9, "bold"),
-            padx=11,
-            pady=5,
-        ).pack(side="left")
-
-        body = tk.Frame(self.workspace, bg=PALETTE["bg_app"])
-        body.pack(fill="both", expand=True)
-
-        self.sidebar = tk.Frame(body, bg=PALETTE["bg_sidebar"], width=232, padx=10, pady=14)
-        self.sidebar.pack(side="left", fill="y")
-        self.sidebar.pack_propagate(False)
-
+        # Navigation List
+        self.sidebar = ctk.CTkFrame(sidebar_body, fg_color="transparent")
+        self.sidebar.pack(fill="both", expand=True)
         self._build_sidebar_items()
 
-        main_area = tk.Frame(body, bg=PALETTE["bg_app"], padx=16, pady=14)
-        main_area.pack(side="left", fill="both", expand=True)
+        # Bottom Sidebar Footer (User Card + Server Status + Logout)
+        ctk.CTkFrame(sidebar_body, fg_color=PALETTE["border"], height=1).pack(fill="x", pady=(10, 10))
 
-        page_hdr = tk.Frame(main_area, bg=PALETTE["bg_app"])
-        page_hdr.pack(fill="x", pady=(0, 10))
-        self.page_title_lbl = tk.Label(
-            page_hdr,
+        user_card = ctk.CTkFrame(
+            sidebar_body,
+            fg_color="#FFFFFF",
+            corner_radius=10,
+            border_width=1,
+            border_color=PALETTE["border"],
+            cursor="hand2",
+        )
+        user_card.pack(fill="x", pady=(0, 8))
+        user_inner = ctk.CTkFrame(user_card, fg_color="transparent")
+        user_inner.pack(fill="x", padx=9, pady=8)
+
+        self.avatar_lbl = ctk.CTkLabel(
+            user_inner,
+            text="SV",
+            fg_color=PALETTE["primary"],
+            text_color="#FFFFFF",
+            font=ui_font(11, "bold"),
+            corner_radius=999,
+            width=30,
+            height=30,
+        )
+        self.avatar_lbl.pack(side="left", padx=(0, 9))
+
+        user_meta = ctk.CTkFrame(user_inner, fg_color="transparent")
+        user_meta.pack(side="left", fill="x", expand=True)
+        self.user_lbl = ctk.CTkLabel(
+            user_meta,
+            text="Chưa đăng nhập",
+            font=ui_font(12, "bold"),
+            text_color=PALETTE["text_main"],
+            anchor="w",
+        )
+        self.user_lbl.pack(fill="x")
+        self.user_role_sub = ctk.CTkLabel(
+            user_meta,
+            text="Tài khoản cá nhân",
+            font=ui_font(10),
+            text_color=PALETTE["text_light"],
+            anchor="w",
+        )
+        self.user_role_sub.pack(fill="x")
+
+        for w in (user_card, user_inner, self.avatar_lbl, user_meta, self.user_lbl, self.user_role_sub):
+            w.bind("<Button-1>", lambda _e: self._select_page("m01"))
+
+        foot_row = ctk.CTkFrame(sidebar_body, fg_color="transparent")
+        foot_row.pack(fill="x")
+        self.ws_conn_badge = ctk.CTkLabel(
+            foot_row,
+            text="● Server OK",
+            fg_color="transparent",
+            text_color=PALETTE["success"],
+            font=ui_font(11, "bold"),
+            cursor="hand2",
+            anchor="w",
+        )
+        self.ws_conn_badge.pack(side="left", padx=(4, 0))
+        self.ws_conn_badge.bind("<Button-1>", lambda _e: self._open_server_settings())
+
+        ctk.CTkButton(
+            foot_row,
+            text="Đăng xuất",
+            command=self._handle_topbar_logout,
+            fg_color="transparent",
+            hover_color=PALETTE["danger_bg"],
+            text_color=PALETTE["text_muted"],
+            font=ui_font(11, "bold"),
+            corner_radius=7,
+            height=26,
+            width=74,
+        ).pack(side="right")
+
+        # RIGHT: Main White Stage
+        main_stage = ctk.CTkFrame(self.workspace, fg_color=PALETTE["bg_app"], corner_radius=0)
+        main_stage.pack(side="left", fill="both", expand=True)
+
+        # Slim Minimal Topbar
+        topbar = ctk.CTkFrame(main_stage, fg_color=PALETTE["bg_app"], height=56, corner_radius=0)
+        topbar.pack(fill="x")
+        topbar.pack_propagate(False)
+
+        topbar_inner = ctk.CTkFrame(topbar, fg_color="transparent")
+        topbar_inner.pack(fill="both", expand=True, padx=22)
+
+        title_wrap = ctk.CTkFrame(topbar_inner, fg_color="transparent")
+        title_wrap.pack(side="left", pady=8)
+        self.page_title_lbl = ctk.CTkLabel(
+            title_wrap,
             text="Bảng tin",
-            bg=PALETTE["bg_app"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 16, "bold"),
+            font=ui_font(17, "bold"),
+            text_color=PALETTE["text_main"],
         )
         self.page_title_lbl.pack(side="left")
-        self.page_sub_lbl = tk.Label(
-            page_hdr,
+        self.page_sub_lbl = ctk.CTkLabel(
+            title_wrap,
             text="",
-            bg=PALETTE["bg_app"],
-            fg=PALETTE["text_muted"],
-            font=(UI_FONT, 10),
+            font=ui_font(12),
+            text_color=PALETTE["text_light"],
         )
-        self.page_sub_lbl.pack(side="left", padx=12)
+        self.page_sub_lbl.pack(side="left", padx=(12, 0))
 
-        self.content = tk.Frame(
-            main_area,
-            bg=PALETTE["bg_card"],
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
+        right_controls = ctk.CTkFrame(topbar_inner, fg_color="transparent")
+        right_controls.pack(side="right", pady=10)
+
+        self.context_pill = ctk.CTkLabel(
+            right_controls,
+            text="Không gian Sinh viên",
+            fg_color=PALETTE["bg_subtle"],
+            text_color=PALETTE["text_muted"],
+            font=ui_font(11, "bold"),
+            corner_radius=999,
+            padx=12,
+            pady=4,
         )
+        self.context_pill.pack(side="left", padx=(0, 8))
+
+        self.notif_btn = FlatButton(
+            right_controls,
+            "Thông báo",
+            self._open_notifications_page,
+            bg=PALETTE["bg_subtle"],
+            hover_bg=PALETTE["bg_hover"],
+            fg=PALETTE["text_main"],
+            font=ui_font(12, "bold"),
+            border_color=PALETTE["border"],
+            corner_radius=999,
+            height=30,
+            width=96,
+        )
+        self.notif_btn.pack(side="left")
+
+        ctk.CTkFrame(main_stage, fg_color=PALETTE["border"], height=1, corner_radius=0).pack(fill="x")
+
+        self.content = ctk.CTkFrame(main_stage, fg_color=PALETTE["bg_app"], corner_radius=0)
         self.content.pack(fill="both", expand=True)
 
     def _build_sidebar_items(self) -> None:
-        self.admin_section = tk.Frame(self.sidebar, bg=PALETTE["bg_sidebar"])
-        tk.Label(
+        self.admin_section = ctk.CTkFrame(self.sidebar, fg_color="transparent")
+        ctk.CTkLabel(
             self.admin_section,
-            text="QUẢN TRỊ HỆ THỐNG",
-            bg=PALETTE["bg_sidebar"],
-            fg="#a5b4fc",
-            font=(UI_FONT, 8, "bold"),
-            padx=10,
-            pady=4,
-        ).pack(anchor="w")
+            text="QUẢN TRỊ",
+            font=ui_font(10, "bold"),
+            text_color=PALETTE["admin"],
+            anchor="w",
+        ).pack(anchor="w", padx=10, pady=(2, 4))
         for key, label, subtitle in _ADMIN_NAV_ITEMS:
             self._add_nav_button(self.admin_section, key, label, subtitle)
 
-        for section_title, items in _NAV_GROUPS:
-            tk.Label(
+        self._first_nav_header = None
+        for idx, (section_title, items) in enumerate(_NAV_GROUPS):
+            hdr = ctk.CTkLabel(
                 self.sidebar,
                 text=section_title,
-                bg=PALETTE["bg_sidebar"],
-                fg=PALETTE["text_light"],
-                font=(UI_FONT, 8, "bold"),
-                padx=10,
-                pady=6,
-            ).pack(anchor="w", pady=(8, 2))
+                font=ui_font(10, "bold"),
+                text_color=PALETTE["text_light"],
+                anchor="w",
+            )
+            hdr.pack(anchor="w", padx=10, pady=(4 if idx == 0 else 12, 4))
+            if self._first_nav_header is None:
+                self._first_nav_header = hdr
             for key, label, subtitle in items:
                 self._add_nav_button(self.sidebar, key, label, subtitle)
 
-    def _add_nav_button(self, parent: tk.Frame, key: str, label: str, subtitle: str) -> None:
+    def _add_nav_button(self, parent, key: str, label: str, subtitle: str) -> None:
         btn = FlatButton(
             parent,
-            label,
+            f"  {label}",
             lambda k=key: self._select_page(k),
-            bg=PALETTE["bg_sidebar"],
+            bg="transparent",
             hover_bg=PALETTE["bg_sidebar_hover"],
-            fg="#e2e8f0",
-            font=(UI_FONT, 10, "bold"),
-            padx=12,
-            pady=8,
+            fg=PALETTE["text_muted"],
+            font=ui_font(13, "normal"),
             anchor="w",
+            corner_radius=8,
+            height=34,
         )
-        btn.pack(fill="x", pady=2)
+        btn.pack(fill="x", pady=1)
         self._nav_buttons[key] = btn
-        self._page_titles[key] = (label.split("  ", 1)[-1], subtitle)
+        self._page_titles[key] = (label, subtitle)
 
     @staticmethod
     def _filter_supported_kwargs(cls, kwargs: dict[str, object]) -> dict[str, object]:
@@ -439,6 +465,7 @@ class MxhDesktopClient(tk.Tk):
                     "server_url_provider": self.get_server_url,
                     "get_current_user": self.get_current_user,
                     "on_unread_count_changed": self._update_notification_badge,
+                    "embedded_shell": True,
                 },
             ),
         )
@@ -496,20 +523,20 @@ class MxhDesktopClient(tk.Tk):
                 return
             count = max(0, int(unread_count))
             if count > 0:
-                self.notif_btn.set_text(f"🔔 Thông báo ({count})")
+                self.notif_btn.set_text(f"Thông báo · {count}")
                 self.notif_btn.configure_style(
-                    bg=PALETTE["danger_bg"],
-                    hover_bg="#fecaca",
-                    fg=PALETTE["danger"],
-                    border_color="#fca5a5",
+                    bg=PALETTE["rose_bg"],
+                    hover_bg="#FFE4E6",
+                    fg=PALETTE["rose"],
+                    border_color="#FECDD3",
                 )
             else:
-                self.notif_btn.set_text("🔔 Thông báo")
+                self.notif_btn.set_text("Thông báo")
                 self.notif_btn.configure_style(
                     bg=PALETTE["bg_subtle"],
-                    hover_bg="#e2e8f0",
+                    hover_bg=PALETTE["bg_hover"],
                     fg=PALETTE["text_main"],
-                    border_color=PALETTE["border_strong"],
+                    border_color=PALETTE["border"],
                 )
         except tk.TclError:
             pass
@@ -521,24 +548,20 @@ class MxhDesktopClient(tk.Tk):
         opener = getattr(self.m09, "open_conversation", None)
         if callable(opener):
             opener(target_type, int(target_id), label)
-        else:
-            try:
-                self.m09.tabs.select(self.m09.chat_tab)
-                self.m09.target_type_var.set("Nhóm học" if target_type == "group" else "Cá nhân")
-                self.m09.target_id_var.set(str(int(target_id)))
-                self.m09.load_history()
-            except Exception:
-                pass
 
     def _open_notifications_page(self) -> None:
         if not self._modules_mounted:
             return
         self._select_page("m09")
-        try:
-            self.m09.tabs.select(self.m09.notifications_tab)
-            self.m09.load_notifications()
-        except Exception:
-            pass
+        show_notifs = getattr(self.m09, "show_notifications_tab", None)
+        if callable(show_notifs):
+            show_notifs()
+        else:
+            try:
+                self.m09.tabs.select(self.m09.notifications_tab)
+                self.m09.load_notifications()
+            except Exception:
+                pass
 
     def _select_page(self, key: str) -> None:
         if not self._modules_mounted or key not in self._pages:
@@ -554,10 +577,14 @@ class MxhDesktopClient(tk.Tk):
 
         for btn_key, btn in self._nav_buttons.items():
             if btn_key == key:
-                active_bg = PALETTE["admin"] if btn_key == "m10" else PALETTE["bg_sidebar_active"]
-                btn.configure_style(bg=active_bg, hover_bg=active_bg, fg="#ffffff")
+                if btn_key == "m10":
+                    btn.configure_style(bg=PALETTE["admin"], hover_bg=PALETTE["admin_hover"], fg="#FFFFFF")
+                else:
+                    btn.configure_style(bg=PALETTE["bg_sidebar_active"], hover_bg=PALETTE["bg_sidebar_active"], fg=PALETTE["text_main"])
+                btn.configure(font=ui_font(13, "bold"))
             else:
-                btn.configure_style(bg=PALETTE["bg_sidebar"], hover_bg=PALETTE["bg_sidebar_hover"], fg="#e2e8f0")
+                btn.configure_style(bg="transparent", hover_bg=PALETTE["bg_sidebar_hover"], fg=PALETTE["text_muted"])
+                btn.configure(font=ui_font(13, "normal"))
 
         title, subtitle = self._page_titles.get(key, ("StudentLife", ""))
         self.page_title_lbl.configure(text=title)
@@ -585,19 +612,20 @@ class MxhDesktopClient(tk.Tk):
         initials = "".join(part[0] for part in name.split()[:2]).upper() or "SV"
         self.avatar_lbl.configure(
             text=initials,
-            bg=PALETTE["admin"] if role == "QuanTriVien" else PALETTE["primary"],
+            fg_color=PALETTE["admin"] if role == "QuanTriVien" else PALETTE["primary"],
         )
         role_text = "Quản trị viên" if role == "QuanTriVien" else "Sinh viên"
-        self.user_lbl.configure(text=f"{name} ({role_text})")
+        self.user_lbl.configure(text=name)
+        self.user_role_sub.configure(text=role_text)
 
         chain = user.get("community_chain") or []
         if role == "QuanTriVien" and self._current_portal == "admin":
-            self.context_pill.configure(text="🛡️ Cổng Quản trị Hệ thống", bg=PALETTE["admin_soft"], fg=PALETTE["admin"])
+            self.context_pill.configure(text="Cổng Quản trị", fg_color=PALETTE["admin_soft"], text_color=PALETTE["admin"])
         elif chain:
             lop_name = chain[-1].get("TenCongDong", "")
-            self.context_pill.configure(text=f"🏫 {lop_name}", bg=PALETTE["student_soft"], fg=PALETTE["primary"])
+            self.context_pill.configure(text=lop_name, fg_color=PALETTE["bg_subtle"], text_color=PALETTE["text_muted"])
         else:
-            self.context_pill.configure(text="🎓 Không gian Sinh viên", bg=PALETTE["student_soft"], fg=PALETTE["primary"])
+            self.context_pill.configure(text="Sinh viên", fg_color=PALETTE["bg_subtle"], text_color=PALETTE["text_muted"])
 
     def _handle_gate_authenticated(self, data: dict, portal_mode: str) -> None:
         self._access_token = data.get("access_token", "")
@@ -627,7 +655,10 @@ class MxhDesktopClient(tk.Tk):
         role = user.get("VaiTro") or "SinhVien"
 
         if role == "QuanTriVien":
-            self.admin_section.pack(fill="x", pady=(0, 8), before=self.sidebar.winfo_children()[1])
+            pack_kwargs = {"fill": "x", "pady": (0, 8)}
+            if self._first_nav_header is not None:
+                pack_kwargs["before"] = self._first_nav_header
+            self.admin_section.pack(**pack_kwargs)
         else:
             self.admin_section.pack_forget()
 
@@ -672,10 +703,18 @@ class MxhDesktopClient(tk.Tk):
         self._current_user = None
         self._current_role = "SinhVien"
         self._current_portal = "student"
+        if self._modules_mounted:
+            self.m01.access_token = ""
+            self.m01.current_user = None
+            try:
+                self.m01._refresh_session_ui()
+            except Exception:
+                pass
         self._update_notification_badge(0)
         try:
             if self.winfo_exists():
                 self.user_lbl.configure(text="Chưa đăng nhập")
+                self.user_role_sub.configure(text="Tài khoản cá nhân")
                 self.workspace.pack_forget()
                 self.auth_gate.reset_inputs()
                 self.auth_gate.set_portal_mode("student")
@@ -716,8 +755,7 @@ class MxhDesktopClient(tk.Tk):
                 self.auth_gate.set_connection_badge(badge_txt, ok)
                 self.ws_conn_badge.configure(
                     text=f"● {badge_txt}",
-                    bg=PALETTE["success_bg"] if ok else PALETTE["danger_bg"],
-                    fg=PALETTE["success"] if ok else PALETTE["danger"],
+                    text_color=PALETTE["success"] if ok else PALETTE["danger"],
                 )
 
         run_async_tk(self, worker, apply)

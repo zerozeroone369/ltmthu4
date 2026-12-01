@@ -1,4 +1,4 @@
-"""Modern Social Feed, Profile Preview, Privacy & Block screens for M08."""
+"""Minimalist Apple/Threads-style Social Feed, Profile, Privacy & Block UI for M08."""
 from __future__ import annotations
 
 import queue
@@ -7,13 +7,15 @@ import tkinter as tk
 from tkinter import ttk
 from typing import Callable
 
+import customtkinter as ctk
+
 from client_ui import (
     PALETTE,
     UI_FONT,
-    FlatButton,
     ReportViolationDialog,
     format_relative_time,
     release_tk_variables,
+    ui_font,
 )
 from src.Shared.client_api import ApiError, path_segment, query_path, request_json
 
@@ -52,15 +54,15 @@ POST_COMPOSER_CATEGORIES: tuple[tuple[str, str], ...] = (
 POST_CAT_LABEL_TO_CODE = {label: code for code, label in POST_COMPOSER_CATEGORIES}
 
 ITEM_TYPE_BADGES: dict[str, tuple[str, str, str]] = {
-    "BaiViet": ("📝 Bài viết", "#eff6ff", "#1d4ed8"),
-    "TaiLieu": ("📚 Tài liệu", "#ecfdf5", "#047857"),
-    "CauHoi": ("❓ Hỏi đáp Q&A", "#fef3c7", "#b45309"),
-    "TinTruong": ("🎓 Tin Campus", "#eef2ff", "#4338ca"),
+    "BaiViet": ("Bài viết", "#F4F4F5", "#3F3F46"),
+    "TaiLieu": ("Tài liệu", "#F0FDF4", "#15803D"),
+    "CauHoi": ("Hỏi đáp", "#FFFBEB", "#B45309"),
+    "TinTruong": ("Campus", "#F0F6FC", "#0A66C2"),
 }
 
 
-class _CommentsDialog(tk.Toplevel):
-    """Modal comments drawer for a BaiViet directly from the M08 Social Feed."""
+class _CommentsDialog(ctk.CTkToplevel):
+    """Minimalist comments modal for a BaiViet directly from the M08 Social Feed."""
 
     def __init__(
         self,
@@ -74,68 +76,67 @@ class _CommentsDialog(tk.Toplevel):
         on_count_changed: Callable[[int], None] | None = None,
     ):
         super().__init__(parent)
-        self.title(f"💬 Bình luận bài viết của {author_name}")
-        self.geometry("560x480")
-        self.minsize(460, 380)
-        self.configure(bg=PALETTE["bg_card"], padx=14, pady=12)
+        self.title(f"Bình luận — {author_name}")
+        self.geometry("540x480")
+        self.minsize(440, 360)
+        self.configure(fg_color=PALETTE["bg_card"])
 
         self._post_id = post_id
         self._server_url_provider = server_url_provider
         self._token_provider = token_provider
         self._get_current_user = get_current_user
         self._on_count_changed = on_count_changed
-        self._comments: list[dict] = []
 
-        hdr = tk.Frame(self, bg=PALETTE["bg_card"])
-        hdr.pack(fill="x", pady=(0, 8))
-        tk.Label(
+        body = ctk.CTkFrame(self, fg_color=PALETTE["bg_card"])
+        body.pack(fill="both", expand=True, padx=18, pady=16)
+
+        hdr = ctk.CTkFrame(body, fg_color="transparent")
+        hdr.pack(fill="x", pady=(0, 10))
+        ctk.CTkLabel(
             hdr,
-            text=f"Bình luận · Bài viết của {author_name}",
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 12, "bold"),
+            text=f"Bình luận · {author_name}",
+            font=ui_font(15, "bold"),
+            text_color=PALETTE["text_main"],
         ).pack(side="left")
-        self.status_lbl = tk.Label(
-            hdr,
-            text="Đang tải...",
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_muted"],
-            font=(UI_FONT, 9),
-        )
+        self.status_lbl = ctk.CTkLabel(hdr, text="Đang tải...", font=ui_font(11), text_color=PALETTE["text_light"])
         self.status_lbl.pack(side="right")
 
-        list_wrap = tk.Frame(
-            self,
-            bg=PALETTE["bg_subtle"],
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
+        self.items_frame = ctk.CTkScrollableFrame(
+            body,
+            fg_color=PALETTE["bg_canvas"],
+            corner_radius=12,
+            border_width=1,
+            border_color=PALETTE["border"],
         )
-        list_wrap.pack(fill="both", expand=True)
+        self.items_frame.pack(fill="both", expand=True)
 
-        self.canvas = tk.Canvas(list_wrap, bg=PALETTE["bg_subtle"], highlightthickness=0)
-        sb = ttk.Scrollbar(list_wrap, orient="vertical", command=self.canvas.yview)
-        self.items_frame = tk.Frame(self.canvas, bg=PALETTE["bg_subtle"], padx=8, pady=8)
-        self._win_id = self.canvas.create_window((0, 0), window=self.items_frame, anchor="nw")
-        self.canvas.configure(yscrollcommand=sb.set)
-        self.canvas.pack(side="left", fill="both", expand=True)
-        sb.pack(side="right", fill="y")
-        self.items_frame.bind("<Configure>", lambda _e: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
-        self.canvas.bind("<Configure>", lambda e: self.canvas.itemconfigure(self._win_id, width=e.width))
-
-        composer = tk.Frame(self, bg=PALETTE["bg_card"])
-        composer.pack(fill="x", pady=(10, 0))
+        composer = ctk.CTkFrame(body, fg_color="transparent")
+        composer.pack(fill="x", pady=(12, 0))
         self.input_var = tk.StringVar()
-        entry = ttk.Entry(composer, textvariable=self.input_var)
+        entry = ctk.CTkEntry(
+            composer,
+            textvariable=self.input_var,
+            placeholder_text="Viết bình luận...",
+            height=38,
+            corner_radius=19,
+            fg_color=PALETTE["bg_subtle"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12),
+        )
         entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
         entry.bind("<Return>", lambda _e: self._send_comment())
-        FlatButton(
+        ctk.CTkButton(
             composer,
-            "Gửi bình luận",
-            self._send_comment,
-            bg=PALETTE["primary"],
-            hover_bg=PALETTE["primary_hover"],
-            padx=12,
-            pady=6,
+            text="Gửi",
+            command=self._send_comment,
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=19,
+            height=38,
+            width=74,
         ).pack(side="left")
 
         self.transient(parent)
@@ -145,7 +146,7 @@ class _CommentsDialog(tk.Toplevel):
         tok = self._token_provider().strip()
         base = self._server_url_provider().strip()
         if not tok or not base:
-            self.status_lbl.configure(text="Chưa đăng nhập.", fg=PALETTE["danger"])
+            self.status_lbl.configure(text="Chưa đăng nhập.", text_color=PALETTE["danger"])
             return
 
         def worker():
@@ -159,7 +160,7 @@ class _CommentsDialog(tk.Toplevel):
                 if not self.winfo_exists():
                     return
                 if err:
-                    self.status_lbl.configure(text=err, fg=PALETTE["danger"])
+                    self.status_lbl.configure(text=err, text_color=PALETTE["danger"])
                 else:
                     on_ok(res)
 
@@ -175,7 +176,6 @@ class _CommentsDialog(tk.Toplevel):
 
     def _render_comments(self, resp: dict) -> None:
         items = resp.get("items") or []
-        self._comments = items
         for child in self.items_frame.winfo_children():
             child.destroy()
 
@@ -183,67 +183,66 @@ class _CommentsDialog(tk.Toplevel):
         my_id = me.get("MaNguoiDung")
 
         if not items:
-            tk.Label(
+            ctk.CTkLabel(
                 self.items_frame,
-                text="Chưa có bình luận nào. Hãy mở đầu cuộc thảo luận!",
-                bg=PALETTE["bg_subtle"],
-                fg=PALETTE["text_muted"],
-                font=(UI_FONT, 10),
-                pady=18,
-            ).pack()
+                text="Chưa có bình luận nào.",
+                font=ui_font(12),
+                text_color=PALETTE["text_light"],
+            ).pack(pady=24)
         else:
             for c in items:
-                card = tk.Frame(
+                card = ctk.CTkFrame(
                     self.items_frame,
-                    bg=PALETTE["bg_card"],
-                    highlightthickness=1,
-                    highlightbackground=PALETTE["border"],
-                    padx=10,
-                    pady=8,
+                    fg_color="#FFFFFF",
+                    corner_radius=10,
+                    border_width=1,
+                    border_color=PALETTE["border"],
                 )
-                card.pack(fill="x", pady=4)
-                top = tk.Frame(card, bg=PALETTE["bg_card"])
+                card.pack(fill="x", pady=4, padx=2)
+                inner = ctk.CTkFrame(card, fg_color="transparent")
+                inner.pack(fill="x", padx=12, pady=8)
+
+                top = ctk.CTkFrame(inner, fg_color="transparent")
                 top.pack(fill="x")
-                tk.Label(
+                ctk.CTkLabel(
                     top,
                     text=c.get("TenNguoiBinhLuan") or f"Thành viên #{c.get('MaNguoiDung', '')}",
-                    bg=PALETTE["bg_card"],
-                    fg=PALETTE["text_main"],
-                    font=(UI_FONT, 10, "bold"),
+                    font=ui_font(12, "bold"),
+                    text_color=PALETTE["text_main"],
                 ).pack(side="left")
-                tk.Label(
+                ctk.CTkLabel(
                     top,
-                    text=f" · {format_relative_time(c.get('NgayTao'))}",
-                    bg=PALETTE["bg_card"],
-                    fg=PALETTE["text_light"],
-                    font=(UI_FONT, 9),
-                ).pack(side="left")
+                    text=f"· {format_relative_time(c.get('NgayTao'))}",
+                    font=ui_font(11),
+                    text_color=PALETTE["text_light"],
+                ).pack(side="left", padx=(6, 0))
 
                 cid = c.get("MaBinhLuan")
                 if my_id and c.get("MaNguoiDung") == my_id and cid:
-                    del_lbl = tk.Label(
+                    ctk.CTkButton(
                         top,
                         text="Xóa",
-                        bg=PALETTE["bg_card"],
-                        fg=PALETTE["danger"],
-                        font=(UI_FONT, 9, "bold"),
-                        cursor="hand2",
-                    )
-                    del_lbl.pack(side="right")
-                    del_lbl.bind("<Button-1>", lambda _e, comment_id=cid: self._delete_comment(comment_id))
+                        command=lambda comment_id=cid: self._delete_comment(comment_id),
+                        fg_color="transparent",
+                        hover_color=PALETTE["danger_bg"],
+                        text_color=PALETTE["danger"],
+                        font=ui_font(11, "bold"),
+                        height=22,
+                        width=44,
+                        corner_radius=6,
+                    ).pack(side="right")
 
-                tk.Label(
-                    card,
+                ctk.CTkLabel(
+                    inner,
                     text=c.get("NoiDung") or "",
-                    bg=PALETTE["bg_card"],
-                    fg=PALETTE["text_main"],
-                    font=(UI_FONT, 10),
-                    wraplength=470,
+                    font=ui_font(12),
+                    text_color=PALETTE["text_main"],
+                    wraplength=440,
                     justify="left",
                     anchor="w",
                 ).pack(fill="x", pady=(4, 0))
 
-        self.status_lbl.configure(text=f"{len(items)} bình luận", fg=PALETTE["text_muted"])
+        self.status_lbl.configure(text=f"{len(items)} bình luận", text_color=PALETTE["text_light"])
         if callable(self._on_count_changed):
             self._on_count_changed(len(items))
 
@@ -251,7 +250,7 @@ class _CommentsDialog(tk.Toplevel):
         text = self.input_var.get().strip()
         if not text:
             return
-        self.status_lbl.configure(text="Đang gửi...", fg=PALETTE["text_muted"])
+        self.status_lbl.configure(text="Đang gửi...", text_color=PALETTE["text_muted"])
 
         def on_ok(_resp):
             self.input_var.set("")
@@ -260,7 +259,6 @@ class _CommentsDialog(tk.Toplevel):
         self._run_api("POST", f"/api/m03/posts/{self._post_id}/comments", {"noi_dung": text}, on_ok)
 
     def _delete_comment(self, comment_id: int) -> None:
-        self.status_lbl.configure(text="Đang xóa...", fg=PALETTE["text_muted"])
         self._run_api(
             "DELETE",
             f"/api/m03/posts/{self._post_id}/comments/{comment_id}",
@@ -269,8 +267,8 @@ class _CommentsDialog(tk.Toplevel):
         )
 
 
-class _UserProfileDialog(tk.Toplevel):
-    """Public student profile card using GET /api/m08/users/{id}/profile."""
+class _UserProfileDialog(ctk.CTkToplevel):
+    """Minimalist public student profile card using GET /api/m08/users/{id}/profile."""
 
     def __init__(
         self,
@@ -284,9 +282,9 @@ class _UserProfileDialog(tk.Toplevel):
         on_blocked: Callable[[], None] | None = None,
     ):
         super().__init__(parent)
-        self.title(f"👤 Hồ sơ — {fallback_name}")
+        self.title(f"Hồ sơ — {fallback_name}")
         self.resizable(False, False)
-        self.configure(bg=PALETTE["bg_card"], padx=18, pady=16)
+        self.configure(fg_color=PALETTE["bg_card"])
 
         self._user_id = user_id
         self._fallback_name = fallback_name
@@ -295,79 +293,98 @@ class _UserProfileDialog(tk.Toplevel):
         self._on_open_chat = on_open_chat
         self._on_blocked = on_blocked
 
-        self.name_lbl = tk.Label(
-            self,
-            text=fallback_name,
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 14, "bold"),
-        )
-        self.name_lbl.pack(anchor="w")
+        body = ctk.CTkFrame(self, fg_color=PALETTE["bg_card"])
+        body.pack(fill="both", expand=True, padx=22, pady=20)
 
-        self.meta_lbl = tk.Label(
-            self,
-            text="Đang tải hồ sơ sinh viên...",
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_muted"],
-            font=(UI_FONT, 10),
+        hdr = ctk.CTkFrame(body, fg_color="transparent")
+        hdr.pack(fill="x", pady=(0, 12))
+        initials = "".join(p[0] for p in fallback_name.split()[:2]).upper() or "SV"
+        ctk.CTkLabel(
+            hdr,
+            text=initials,
+            fg_color=PALETTE["primary"],
+            text_color="#FFFFFF",
+            font=ui_font(15, "bold"),
+            corner_radius=999,
+            width=44,
+            height=44,
+        ).pack(side="left", padx=(0, 12))
+        self.name_lbl = ctk.CTkLabel(hdr, text=fallback_name, font=ui_font(17, "bold"), text_color=PALETTE["text_main"])
+        self.name_lbl.pack(side="left")
+
+        self.meta_lbl = ctk.CTkLabel(
+            body,
+            text="Đang tải hồ sơ...",
+            font=ui_font(12),
+            text_color=PALETTE["text_muted"],
             justify="left",
-            wraplength=400,
+            wraplength=380,
+            anchor="w",
         )
-        self.meta_lbl.pack(anchor="w", pady=(6, 12))
+        self.meta_lbl.pack(fill="x", pady=(0, 12))
 
-        self.feedback_lbl = tk.Label(
-            self,
+        self.feedback_lbl = ctk.CTkLabel(
+            body,
             text="",
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["primary"],
-            font=(UI_FONT, 9, "bold"),
-            wraplength=400,
+            font=ui_font(12, "bold"),
+            text_color=PALETTE["accent"],
+            wraplength=380,
             justify="left",
         )
-        self.feedback_lbl.pack(anchor="w", pady=(0, 8))
+        self.feedback_lbl.pack(anchor="w", pady=(0, 10))
 
-        actions = tk.Frame(self, bg=PALETTE["bg_card"])
+        actions = ctk.CTkFrame(body, fg_color="transparent")
         actions.pack(fill="x")
         if callable(on_open_chat):
-            FlatButton(
+            ctk.CTkButton(
                 actions,
-                "💬 Nhắn tin",
-                self._chat_now,
-                bg=PALETTE["primary"],
-                hover_bg=PALETTE["primary_hover"],
-                padx=12,
-                pady=6,
+                text="Nhắn tin",
+                command=self._chat_now,
+                fg_color=PALETTE["primary"],
+                hover_color=PALETTE["primary_hover"],
+                text_color="#FFFFFF",
+                font=ui_font(12, "bold"),
+                corner_radius=9,
+                height=34,
+                width=92,
             ).pack(side="left", padx=(0, 6))
-        FlatButton(
+        ctk.CTkButton(
             actions,
-            "➕ Kết bạn",
-            self._add_friend,
-            bg=PALETTE["student_soft"],
-            hover_bg="#dbeafe",
-            fg=PALETTE["primary"],
-            border_color="#bfdbfe",
-            padx=12,
-            pady=6,
+            text="Kết bạn",
+            command=self._add_friend,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=ui_font(12, "bold"),
+            corner_radius=9,
+            height=34,
+            width=86,
         ).pack(side="left", padx=(0, 6))
-        FlatButton(
+        ctk.CTkButton(
             actions,
-            "🚫 Chặn",
-            self._block_now,
-            bg=PALETTE["danger_bg"],
-            hover_bg="#fecaca",
-            fg=PALETTE["danger"],
-            padx=12,
-            pady=6,
+            text="Chặn",
+            command=self._block_now,
+            fg_color=PALETTE["danger_bg"],
+            hover_color="#FEE2E2",
+            text_color=PALETTE["danger"],
+            font=ui_font(12, "bold"),
+            corner_radius=9,
+            height=34,
+            width=68,
         ).pack(side="left", padx=(0, 6))
-        FlatButton(
+        ctk.CTkButton(
             actions,
-            "Đóng",
-            self.destroy,
-            bg="#e2e8f0",
-            hover_bg="#cbd5e1",
-            fg=PALETTE["text_main"],
-            padx=12,
-            pady=6,
+            text="Đóng",
+            command=self.destroy,
+            fg_color="transparent",
+            hover_color=PALETTE["bg_subtle"],
+            text_color=PALETTE["text_muted"],
+            font=ui_font(12),
+            corner_radius=9,
+            height=34,
+            width=64,
         ).pack(side="right")
 
         self.transient(parent)
@@ -390,7 +407,7 @@ class _UserProfileDialog(tk.Toplevel):
                 if not self.winfo_exists():
                     return
                 if err:
-                    self.feedback_lbl.configure(text=err, fg=PALETTE["danger"])
+                    self.feedback_lbl.configure(text=err, text_color=PALETTE["danger"])
                 else:
                     on_ok(res)
 
@@ -434,13 +451,12 @@ class _UserProfileDialog(tk.Toplevel):
             {"ma_nguoi_nhan": self._user_id},
             lambda r: self.feedback_lbl.configure(
                 text=r.get("message", "Đã gửi lời mời kết bạn."),
-                fg=PALETTE["success"],
+                text_color=PALETTE["success"],
             ),
         )
 
     def _block_now(self) -> None:
         def on_ok(_r):
-            self.feedback_lbl.configure(text="Đã chặn người dùng này.", fg=PALETTE["success"])
             if callable(self._on_blocked):
                 self._on_blocked()
             self.destroy()
@@ -449,7 +465,7 @@ class _UserProfileDialog(tk.Toplevel):
 
 
 class Module08View(ttk.Frame):
-    """Social card-based News Feed, Quick Composer, Privacy, and Block UI for M08."""
+    """Minimalist Apple/Threads-style Social Feed, Quick Composer & Privacy screen for M08."""
 
     def __init__(
         self,
@@ -462,7 +478,7 @@ class Module08View(ttk.Frame):
         on_open_page: Callable[[str], None] | None = None,
         embedded_shell: bool = False,
     ):
-        super().__init__(parent, padding=10)
+        super().__init__(parent)
         self.server_url = server_url
         self.token_provider = token_provider or (lambda: "")
         self.server_url_provider = server_url_provider or (lambda: self.server_url)
@@ -507,163 +523,280 @@ class Module08View(ttk.Frame):
         super().destroy()
 
     def _build_ui(self) -> None:
-        self.status_var = tk.StringVar(value="Chào mừng đến Bảng tin StudentLife")
+        self.status_var = tk.StringVar(
+            value="" if self._embedded_shell else "Nhập Access token để kết nối API."
+        )
 
-        self.tabs = ttk.Notebook(self)
-        self.tabs.pack(fill="both", expand=True)
-        self.feed_tab = ttk.Frame(self.tabs, padding=8)
-        self.privacy_tab = ttk.Frame(self.tabs, padding=10)
-        self.tabs.add(self.feed_tab, text="🏠 Bảng tin Cộng đồng")
-        self.tabs.add(self.privacy_tab, text="🔒 Quyền riêng tư & Chặn")
+        root_bg = ctk.CTkFrame(self, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        root_bg.pack(fill="both", expand=True)
+
+        # Clean Sub-navigation Bar (Segmented pill switch)
+        subbar = ctk.CTkFrame(root_bg, fg_color=PALETTE["bg_app"], corner_radius=0)
+        subbar.pack(fill="x")
+        sub_inner = ctk.CTkFrame(subbar, fg_color="transparent")
+        sub_inner.pack(fill="x", padx=22, pady=10)
+
+        self.tab_segment = ctk.CTkSegmentedButton(
+            sub_inner,
+            values=["Bảng tin", "Riêng tư & Chặn"],
+            command=self._switch_subtab,
+            fg_color=PALETTE["bg_subtle"],
+            selected_color="#FFFFFF",
+            selected_hover_color="#FFFFFF",
+            unselected_color=PALETTE["bg_subtle"],
+            unselected_hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            corner_radius=9,
+            height=32,
+            width=260,
+            font=ui_font(12, "bold"),
+        )
+        self.tab_segment.set("Bảng tin")
+        self.tab_segment.pack(side="left")
+
+        ctk.CTkLabel(
+            sub_inner,
+            textvariable=self.status_var,
+            font=ui_font(11),
+            text_color=PALETTE["text_light"],
+        ).pack(side="right")
+
+        ctk.CTkFrame(root_bg, fg_color=PALETTE["border"], height=1, corner_radius=0).pack(fill="x")
+
+        self.stage = ctk.CTkFrame(root_bg, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        self.stage.pack(fill="both", expand=True)
+
+        self.feed_tab = ctk.CTkFrame(self.stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        self.privacy_tab = ctk.CTkFrame(self.stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+
         self._build_feed()
         self._build_privacy()
+        self._switch_subtab("Bảng tin")
+
+    def _switch_subtab(self, name: str) -> None:
+        if name == "Riêng tư & Chặn":
+            self.feed_tab.pack_forget()
+            self.privacy_tab.pack(fill="both", expand=True)
+        else:
+            self.privacy_tab.pack_forget()
+            self.feed_tab.pack(fill="both", expand=True)
 
     def _build_feed(self) -> None:
-        # 1. Quick Post Composer Card
-        composer_card = tk.Frame(
-            self.feed_tab,
-            bg=PALETTE["bg_card"],
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
-            padx=12,
-            pady=10,
+        # 2-column Editorial Layout: Main Feed (center-left) + Quiet Right Context Rail
+        shell = ctk.CTkFrame(self.feed_tab, fg_color="transparent")
+        shell.pack(fill="both", expand=True, padx=22, pady=16)
+
+        main_col = ctk.CTkFrame(shell, fg_color="transparent")
+        main_col.pack(side="left", fill="both", expand=True)
+
+        rail = ctk.CTkFrame(shell, fg_color="transparent", width=248)
+        rail.pack(side="right", fill="y", padx=(18, 0))
+        rail.pack_propagate(False)
+
+        # RIGHT RAIL: Quiet Community Context + Quick Shortcuts
+        self._rail_class_card = ctk.CTkFrame(
+            rail,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
         )
-        composer_card.pack(fill="x", pady=(0, 10))
-
-        tk.Label(
-            composer_card,
-            text="✍️ Đăng bài nhanh lên cộng đồng",
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 10, "bold"),
-        ).pack(anchor="w", pady=(0, 6))
-
-        self.composer_text = tk.Text(
-            composer_card,
-            height=3,
-            wrap="word",
-            bg=PALETTE["bg_subtle"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 10),
-            relief="solid",
-            bd=1,
-            highlightthickness=0,
-            padx=8,
-            pady=6,
+        self._rail_class_card.pack(fill="x", pady=(0, 12))
+        rc_in = ctk.CTkFrame(self._rail_class_card, fg_color="transparent")
+        rc_in.pack(fill="x", padx=14, pady=12)
+        ctk.CTkLabel(rc_in, text="Cộng đồng của bạn", font=ui_font(12, "bold"), text_color=PALETTE["text_main"]).pack(
+            anchor="w", pady=(0, 6)
         )
-        self.composer_text.pack(fill="x", pady=(0, 8))
+        self.rail_chain_lbl = ctk.CTkLabel(
+            rc_in,
+            text="Đang đồng bộ thông tin lớp...",
+            font=ui_font(11),
+            text_color=PALETTE["text_muted"],
+            wraplength=216,
+            justify="left",
+            anchor="w",
+        )
+        self.rail_chain_lbl.pack(fill="x")
 
-        comp_bar = tk.Frame(composer_card, bg=PALETTE["bg_card"])
+        quick_card = ctk.CTkFrame(
+            rail,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        quick_card.pack(fill="x")
+        qc_in = ctk.CTkFrame(quick_card, fg_color="transparent")
+        qc_in.pack(fill="x", padx=12, pady=12)
+        ctk.CTkLabel(qc_in, text="Lối tắt học tập", font=ui_font(12, "bold"), text_color=PALETTE["text_main"]).pack(
+            anchor="w", padx=4, pady=(0, 8)
+        )
+        for pkey, plbl in (
+            ("m04", "Kho tài liệu môn học"),
+            ("m05", "Diễn đàn Hỏi đáp Q&A"),
+            ("m06", "Nhóm học tập"),
+            ("m07", "Tin tức & Sự kiện Campus"),
+            ("m03", "Tìm bạn học cùng lớp"),
+        ):
+            ctk.CTkButton(
+                qc_in,
+                text=f"{plbl}  ↗",
+                command=lambda k=pkey: self._on_open_page(k) if callable(self._on_open_page) else None,
+                fg_color="transparent",
+                hover_color=PALETTE["bg_subtle"],
+                text_color=PALETTE["text_muted"],
+                font=ui_font(12),
+                anchor="w",
+                corner_radius=8,
+                height=32,
+            ).pack(fill="x", pady=1)
+
+        # MAIN COLUMN: Quick Composer Card + Filter Bar + Scrollable Feed Cards
+        composer = ctk.CTkFrame(
+            main_col,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        composer.pack(fill="x", pady=(0, 12))
+        comp_in = ctk.CTkFrame(composer, fg_color="transparent")
+        comp_in.pack(fill="x", padx=14, pady=12)
+
+        self.composer_text = ctk.CTkTextbox(
+            comp_in,
+            height=68,
+            corner_radius=10,
+            fg_color=PALETTE["bg_subtle"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(13),
+        )
+        self.composer_text.pack(fill="x", pady=(0, 10))
+        self.composer_text.insert("1.0", "")
+
+        comp_bar = ctk.CTkFrame(comp_in, fg_color="transparent")
         comp_bar.pack(fill="x")
-        tk.Label(comp_bar, text="Đăng vào:", bg=PALETTE["bg_card"], fg=PALETTE["text_muted"], font=(UI_FONT, 9)).pack(side="left")
-        self.comp_comm_var = tk.StringVar()
-        self.comp_comm_cb = ttk.Combobox(comp_bar, textvariable=self.comp_comm_var, state="readonly", width=30)
-        self.comp_comm_cb.pack(side="left", padx=(6, 12))
 
-        tk.Label(comp_bar, text="Chủ đề:", bg=PALETTE["bg_card"], fg=PALETTE["text_muted"], font=(UI_FONT, 9)).pack(side="left")
+        self.comp_comm_var = tk.StringVar(value="Chọn cộng đồng")
+        self.comp_comm_menu = ctk.CTkOptionMenu(
+            comp_bar,
+            variable=self.comp_comm_var,
+            values=["Chọn cộng đồng"],
+            fg_color=PALETTE["bg_subtle"],
+            button_color=PALETTE["bg_hover"],
+            button_hover_color=PALETTE["border_strong"],
+            text_color=PALETTE["text_main"],
+            dropdown_fg_color="#FFFFFF",
+            dropdown_hover_color=PALETTE["bg_subtle"],
+            dropdown_text_color=PALETTE["text_main"],
+            corner_radius=8,
+            height=32,
+            width=210,
+            font=ui_font(12),
+        )
+        self.comp_comm_menu.pack(side="left", padx=(0, 8))
+
         self.comp_cat_var = tk.StringVar(value=POST_COMPOSER_CATEGORIES[0][1])
-        ttk.Combobox(
+        ctk.CTkOptionMenu(
             comp_bar,
-            textvariable=self.comp_cat_var,
+            variable=self.comp_cat_var,
             values=[lbl for _, lbl in POST_COMPOSER_CATEGORIES],
-            state="readonly",
-            width=14,
-        ).pack(side="left", padx=(6, 12))
+            fg_color=PALETTE["bg_subtle"],
+            button_color=PALETTE["bg_hover"],
+            button_hover_color=PALETTE["border_strong"],
+            text_color=PALETTE["text_main"],
+            dropdown_fg_color="#FFFFFF",
+            dropdown_hover_color=PALETTE["bg_subtle"],
+            dropdown_text_color=PALETTE["text_main"],
+            corner_radius=8,
+            height=32,
+            width=126,
+            font=ui_font(12),
+        ).pack(side="left")
 
-        self.btn_publish = FlatButton(
+        self.btn_publish = ctk.CTkButton(
             comp_bar,
-            "Đăng bài ngay",
-            self._submit_quick_post,
-            bg=PALETTE["primary"],
-            hover_bg=PALETTE["primary_hover"],
-            font=(UI_FONT, 9, "bold"),
-            padx=14,
-            pady=6,
+            text="Đăng bài",
+            command=self._submit_quick_post,
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=999,
+            height=34,
+            width=96,
         )
         self.btn_publish.pack(side="right")
 
-        # 2. Filter Bar
-        controls = tk.Frame(self.feed_tab, bg=PALETTE["bg_card"])
-        controls.pack(fill="x", pady=(0, 8))
-        tk.Label(
-            controls,
-            text="Lọc bảng tin:",
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 9, "bold"),
-        ).pack(side="left")
+        # Filter Strip
+        flt = ctk.CTkFrame(main_col, fg_color="transparent")
+        flt.pack(fill="x", pady=(0, 10))
+
         cat_values = [lbl for _, lbl in FEED_CATEGORIES] if self._embedded_shell else [code for code, _ in FEED_CATEGORIES]
         self.category_var = tk.StringVar(value=cat_values[0])
         self.category_box = ttk.Combobox(
-            controls,
+            flt,
             textvariable=self.category_var,
             values=cat_values,
             state="readonly",
             width=22,
         )
-        self.category_box.pack(side="left", padx=8)
+        self.category_box.pack(side="left")
         self.category_box.bind("<<ComboboxSelected>>", lambda _e: self.refresh_feed())
 
-        FlatButton(
-            controls,
-            "🔄 Làm mới",
-            self.refresh_feed,
-            bg=PALETTE["bg_subtle"],
-            hover_bg="#e2e8f0",
-            fg=PALETTE["text_main"],
-            border_color=PALETTE["border_strong"],
-            font=(UI_FONT, 9, "bold"),
-            padx=10,
-            pady=5,
-        ).pack(side="left")
+        ctk.CTkButton(
+            flt,
+            text="Làm mới",
+            command=self.refresh_feed,
+            fg_color="#FFFFFF",
+            hover_color=PALETTE["bg_subtle"],
+            text_color=PALETTE["text_main"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=ui_font(12),
+            corner_radius=8,
+            height=30,
+            width=84,
+        ).pack(side="left", padx=(8, 0))
 
-        tk.Label(
-            controls,
-            textvariable=self.status_var,
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_muted"],
-            font=(UI_FONT, 9),
-        ).pack(side="right")
-
-        # 3. Scrollable Social Cards Viewport
-        body = tk.Frame(self.feed_tab, bg=PALETTE["bg_app"])
-        body.pack(fill="both", expand=True)
-
-        self.feed_canvas = tk.Canvas(body, bg=PALETTE["bg_app"], highlightthickness=0)
-        scrollbar = ttk.Scrollbar(body, orient="vertical", command=self.feed_canvas.yview)
-        self.cards_container = tk.Frame(self.feed_canvas, bg=PALETTE["bg_app"], padx=8, pady=8)
-        self._canvas_win = self.feed_canvas.create_window((0, 0), window=self.cards_container, anchor="nw")
-        self.feed_canvas.configure(yscrollcommand=scrollbar.set)
-        self.feed_canvas.pack(side="left", fill="both", expand=True)
-        scrollbar.pack(side="right", fill="y")
-
-        self.cards_container.bind(
-            "<Configure>",
-            lambda _e: self.feed_canvas.configure(scrollregion=self.feed_canvas.bbox("all")),
+        # Modern Scrollable Feed Viewport
+        self.cards_container = ctk.CTkScrollableFrame(
+            main_col,
+            fg_color="transparent",
+            corner_radius=0,
+            scrollbar_button_color=PALETTE["border_strong"],
+            scrollbar_button_hover_color=PALETTE["text_light"],
         )
-        self.feed_canvas.bind("<Configure>", self._on_canvas_resize)
-        self._bind_mousewheel(self.feed_canvas)
+        self.cards_container.pack(fill="both", expand=True)
 
-        # Compatibility dummy widget (never mapped) in case legacy callers inspect feed_text
+        # Compatibility ref
         self.feed_text = tk.Text(self, state="disabled", height=1)
 
-    def _on_canvas_resize(self, event) -> None:
-        self.feed_canvas.itemconfigure(self._canvas_win, width=event.width)
-
-    def _bind_mousewheel(self, widget: tk.Widget) -> None:
-        def _scroll(event):
-            try:
-                delta = -1 * int(event.delta) if abs(event.delta) < 10 else -1 * int(event.delta / 120)
-                self.feed_canvas.yview_scroll(delta, "units")
-            except Exception:
-                pass
-
-        widget.bind("<Enter>", lambda _e: self.feed_canvas.bind_all("<MouseWheel>", _scroll))
-        widget.bind("<Leave>", lambda _e: self.feed_canvas.unbind_all("<MouseWheel>"))
-
     def _build_privacy(self) -> None:
-        settings_frame = ttk.LabelFrame(self.privacy_tab, text="Ai được xem thông tin của bạn", padding=12)
-        settings_frame.pack(fill="x", anchor="n")
+        scroll = ctk.CTkScrollableFrame(self.privacy_tab, fg_color="transparent")
+        scroll.pack(fill="both", expand=True, padx=22, pady=16)
+
+        # Privacy Card
+        p_card = ctk.CTkFrame(
+            scroll,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        p_card.pack(fill="x", pady=(0, 14))
+        p_in = ctk.CTkFrame(p_card, fg_color="transparent")
+        p_in.pack(fill="x", padx=18, pady=16)
+
+        ctk.CTkLabel(
+            p_in,
+            text="Quyền riêng tư hiển thị",
+            font=ui_font(15, "bold"),
+            text_color=PALETTE["text_main"],
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+
         self.privacy_vars = {
             "hienSdt": tk.StringVar(value=PRIVACY_LABELS["BanBe"]),
             "hienEmail": tk.StringVar(value=PRIVACY_LABELS["CongDong"]),
@@ -674,101 +807,169 @@ class Module08View(ttk.Frame):
             ("Email sinh viên", "hienEmail"),
             ("Bài viết của tôi", "hienBaiViet"),
         )
-        for row, (label, key) in enumerate(fields):
-            ttk.Label(settings_frame, text=label).grid(row=row, column=0, sticky="w", padx=(0, 14), pady=5)
-            ttk.Combobox(
-                settings_frame,
-                textvariable=self.privacy_vars[key],
-                values=tuple(PRIVACY_LABELS.values()),
-                state="readonly",
-                width=32,
-            ).grid(row=row, column=1, sticky="ew", pady=5)
-        settings_frame.columnconfigure(1, weight=1)
+        for idx, (label, key) in enumerate(fields, start=1):
+            ctk.CTkLabel(p_in, text=label, font=ui_font(13), text_color=PALETTE["text_muted"]).grid(
+                row=idx, column=0, sticky="w", padx=(0, 20), pady=6
+            )
+            ctk.CTkOptionMenu(
+                p_in,
+                variable=self.privacy_vars[key],
+                values=list(PRIVACY_LABELS.values()),
+                fg_color=PALETTE["bg_subtle"],
+                button_color=PALETTE["bg_hover"],
+                button_hover_color=PALETTE["border_strong"],
+                text_color=PALETTE["text_main"],
+                dropdown_fg_color="#FFFFFF",
+                dropdown_hover_color=PALETTE["bg_subtle"],
+                dropdown_text_color=PALETTE["text_main"],
+                corner_radius=8,
+                height=34,
+                width=260,
+                font=ui_font(12),
+            ).grid(row=idx, column=1, sticky="w", pady=6)
 
-        settings_buttons = ttk.Frame(settings_frame)
-        settings_buttons.grid(row=len(fields), column=0, columnspan=2, sticky="w", pady=(10, 0))
-        FlatButton(
-            settings_buttons,
-            "Lưu cài đặt riêng tư",
-            self.save_privacy,
-            bg=PALETTE["primary"],
-            hover_bg=PALETTE["primary_hover"],
-            font=(UI_FONT, 9, "bold"),
-            padx=14,
-            pady=6,
+        p_btns = ctk.CTkFrame(p_in, fg_color="transparent")
+        p_btns.grid(row=len(fields) + 1, column=0, columnspan=2, sticky="w", pady=(14, 0))
+        ctk.CTkButton(
+            p_btns,
+            text="Lưu thay đổi",
+            command=self.save_privacy,
+            fg_color=PALETTE["primary"],
+            hover_color=PALETTE["primary_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=9,
+            height=36,
+            width=120,
         ).pack(side="left", padx=(0, 8))
-        FlatButton(
-            settings_buttons,
-            "Tải lại",
-            self.load_privacy,
-            bg=PALETTE["bg_subtle"],
-            hover_bg="#e2e8f0",
-            fg=PALETTE["text_main"],
-            border_color=PALETTE["border_strong"],
-            font=(UI_FONT, 9, "bold"),
-            padx=12,
-            pady=6,
+        ctk.CTkButton(
+            p_btns,
+            text="Tải lại",
+            command=self.load_privacy,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12),
+            corner_radius=9,
+            height=36,
+            width=80,
         ).pack(side="left")
 
-        blocks_frame = ttk.LabelFrame(self.privacy_tab, text="Chặn liên lạc", padding=12)
-        blocks_frame.pack(fill="both", expand=True, pady=(12, 0))
+        # Block Card
+        b_card = ctk.CTkFrame(
+            scroll,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        b_card.pack(fill="both", expand=True)
+        b_in = ctk.CTkFrame(b_card, fg_color="transparent")
+        b_in.pack(fill="both", expand=True, padx=18, pady=16)
 
-        # Search by name / email / MSSV instead of guessing ID
-        search_row = ttk.Frame(blocks_frame)
-        search_row.pack(fill="x", pady=(0, 8))
-        ttk.Label(search_row, text="Tìm người cần chặn (Tên / Email / MSSV):").pack(side="left")
+        ctk.CTkLabel(
+            b_in,
+            text="Danh sách chặn liên lạc",
+            font=ui_font(15, "bold"),
+            text_color=PALETTE["text_main"],
+        ).pack(anchor="w", pady=(0, 10))
+
+        search_row = ctk.CTkFrame(b_in, fg_color="transparent")
+        search_row.pack(fill="x", pady=(0, 10))
         self.block_search_var = tk.StringVar()
-        se = ttk.Entry(search_row, textvariable=self.block_search_var, width=26)
-        se.pack(side="left", padx=6)
+        se = ctk.CTkEntry(
+            search_row,
+            textvariable=self.block_search_var,
+            placeholder_text="Tìm theo tên, email hoặc MSSV...",
+            height=34,
+            width=230,
+            corner_radius=9,
+            fg_color=PALETTE["bg_subtle"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12),
+        )
+        se.pack(side="left", padx=(0, 8))
         se.bind("<Return>", lambda _e: self._search_user_to_block())
-        ttk.Button(search_row, text="Tìm", command=self._search_user_to_block).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            search_row,
+            text="Tìm",
+            command=self._search_user_to_block,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=ui_font(12, "bold"),
+            corner_radius=8,
+            height=34,
+            width=60,
+        ).pack(side="left", padx=(0, 8))
 
         self.block_pick_var = tk.StringVar()
         self.block_pick_cb = ttk.Combobox(search_row, textvariable=self.block_pick_var, state="readonly", width=28)
-        self.block_pick_cb.pack(side="left", padx=(0, 6))
+        self.block_pick_cb.pack(side="left", padx=(0, 8))
         self.block_pick_cb.bind("<<ComboboxSelected>>", self._on_block_pick)
 
-        actions = ttk.Frame(blocks_frame)
-        actions.pack(fill="x", pady=(0, 8))
-        ttk.Label(actions, text="Hoặc mã người dùng:").pack(side="left")
+        actions = ctk.CTkFrame(b_in, fg_color="transparent")
+        actions.pack(fill="x", pady=(0, 10))
+        ctk.CTkLabel(actions, text="Mã người dùng:", font=ui_font(12), text_color=PALETTE["text_muted"]).pack(side="left")
         self.block_target_var = tk.StringVar()
-        ttk.Entry(actions, textvariable=self.block_target_var, width=10).pack(side="left", padx=6)
-        FlatButton(
+        ctk.CTkEntry(
             actions,
-            "🚫 Chặn tài khoản",
-            self.block_user,
-            bg=PALETTE["danger"],
-            hover_bg="#b91c1c",
-            font=(UI_FONT, 9, "bold"),
-            padx=10,
-            pady=5,
-        ).pack(side="left", padx=(0, 8))
-        FlatButton(
+            textvariable=self.block_target_var,
+            width=84,
+            height=32,
+            corner_radius=8,
+            fg_color=PALETTE["bg_subtle"],
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12),
+        ).pack(side="left", padx=8)
+        ctk.CTkButton(
             actions,
-            "Gỡ chặn đã chọn",
-            self.unblock_selected,
-            bg=PALETTE["bg_subtle"],
-            hover_bg="#e2e8f0",
-            fg=PALETTE["text_main"],
-            border_color=PALETTE["border_strong"],
-            font=(UI_FONT, 9, "bold"),
-            padx=10,
-            pady=5,
+            text="Chặn tài khoản",
+            command=self.block_user,
+            fg_color=PALETTE["danger"],
+            hover_color="#B91C1C",
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=8,
+            height=32,
+            width=116,
         ).pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="Làm mới", command=self.load_blocks).pack(side="left")
+        ctk.CTkButton(
+            actions,
+            text="Gỡ chặn đã chọn",
+            command=self.unblock_selected,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(12),
+            corner_radius=8,
+            height=32,
+            width=124,
+        ).pack(side="left", padx=(0, 8))
+        ctk.CTkButton(
+            actions,
+            text="Làm mới",
+            command=self.load_blocks,
+            fg_color="transparent",
+            hover_color=PALETTE["bg_subtle"],
+            text_color=PALETTE["text_muted"],
+            font=ui_font(12),
+            corner_radius=8,
+            height=32,
+            width=74,
+        ).pack(side="left")
 
-        tree_wrap = ttk.Frame(blocks_frame)
+        tree_wrap = ttk.Frame(b_in)
         tree_wrap.pack(fill="both", expand=True)
-        self.blocks_tree = ttk.Treeview(
-            tree_wrap,
-            columns=("user_id", "full_name"),
-            show="headings",
-            height=6,
-        )
+        self.blocks_tree = ttk.Treeview(tree_wrap, columns=("user_id", "full_name"), show="headings", height=6)
         self.blocks_tree.heading("user_id", text="Mã tài khoản")
         self.blocks_tree.heading("full_name", text="Họ và tên")
         self.blocks_tree.column("user_id", width=110, stretch=False)
-        self.blocks_tree.column("full_name", width=300)
+        self.blocks_tree.column("full_name", width=320)
         sb_blk = ttk.Scrollbar(tree_wrap, orient="vertical", command=self.blocks_tree.yview)
         self.blocks_tree.configure(yscrollcommand=sb_blk.set)
         self.blocks_tree.pack(side="left", fill="both", expand=True)
@@ -777,13 +978,8 @@ class Module08View(ttk.Frame):
     def _request_async(self, method: str, path: str, payload: dict | None, on_success) -> None:
         token = self.token_provider().strip()
         server_url = self.server_url_provider().strip()
-        if not token:
-            self.status_var.set("Vui lòng đăng nhập để xem bảng tin.")
+        if not token or not server_url:
             return
-        if not server_url:
-            self.status_var.set("Chưa cấu hình địa chỉ máy chủ.")
-            return
-
         req_seq = self._session_seq
 
         def worker() -> None:
@@ -811,6 +1007,17 @@ class Module08View(ttk.Frame):
         if self.winfo_exists():
             self._drain_after_id = self.after(100, self._drain_events)
 
+    def _refresh_rail_context(self) -> None:
+        me = self._get_current_user() or {}
+        chain = me.get("community_chain") or []
+        if chain:
+            lines = [f"{item.get('TenCongDong', '')}" for item in chain]
+            self.rail_chain_lbl.configure(text="\n".join(lines))
+        elif me.get("VaiTro") == "QuanTriVien":
+            self.rail_chain_lbl.configure(text="Tài khoản Quản trị viên\nPhạm vi toàn hệ thống")
+        else:
+            self.rail_chain_lbl.configure(text="Chưa gắn lớp sinh hoạt")
+
     def _load_communities(self) -> None:
         def on_ok(resp: dict) -> None:
             flat = resp.get("items") or []
@@ -821,40 +1028,39 @@ class Module08View(ttk.Frame):
                     flat.append(node)
                     stack = list(node.get("children") or []) + stack
             self._communities = [c for c in flat if c.get("TrangThai", "DangHoatDong") == "DangHoatDong"]
-            labels = [f"{c.get('TenCongDong', '')} ({c.get('CapDo', '')})" for c in self._communities]
-            self.comp_comm_cb["values"] = labels
-            me = self._get_current_user() or {}
-            my_lop = me.get("MaLop")
-            selected_idx = 0
-            if my_lop:
-                for idx, c in enumerate(self._communities):
-                    if c.get("MaCongDong") == my_lop:
-                        selected_idx = idx
-                        break
+            labels = [f"{c.get('TenCongDong', '')}" for c in self._communities]
             if labels:
-                self.comp_comm_cb.current(selected_idx)
+                self.comp_comm_menu.configure(values=labels)
+                me = self._get_current_user() or {}
+                my_lop = me.get("MaLop")
+                chosen = labels[0]
+                if my_lop:
+                    for c, lbl in zip(self._communities, labels):
+                        if c.get("MaCongDong") == my_lop:
+                            chosen = lbl
+                            break
+                self.comp_comm_var.set(chosen)
 
         self._request_async("GET", "/api/m02/communities/tree", None, on_ok)
 
     def _submit_quick_post(self) -> None:
         content = self.composer_text.get("1.0", "end").strip()
         if not content:
-            self.status_var.set("Hãy nhập nội dung bài viết trước khi đăng.")
+            self.status_var.set("Nhập nội dung trước khi đăng bài.")
             return
-        idx = self.comp_comm_cb.current()
-        if not (0 <= idx < len(self._communities)):
-            me = self._get_current_user() or {}
-            comm_id = me.get("MaLop") or 1
-        else:
-            comm_id = int(self._communities[idx]["MaCongDong"])
+        chosen_lbl = self.comp_comm_var.get()
+        found = next((c for c in self._communities if c.get("TenCongDong") == chosen_lbl), None)
+        me = self._get_current_user() or {}
+        comm_id = int(found["MaCongDong"]) if found else int(me.get("MaLop") or 1)
         cat_code = POST_CAT_LABEL_TO_CODE.get(self.comp_cat_var.get(), "HocTap")
-        self.btn_publish.set_enabled(False)
-        self.status_var.set("Đang đăng bài viết...")
+
+        self.btn_publish.configure(state="disabled")
+        self.status_var.set("Đang đăng bài...")
 
         def on_ok(_resp: dict) -> None:
-            self.btn_publish.set_enabled(True)
+            self.btn_publish.configure(state="normal")
             self.composer_text.delete("1.0", "end")
-            self.status_var.set("Đã đăng bài viết mới thành công!")
+            self.status_var.set("Đã đăng bài viết mới.")
             self.refresh_feed()
 
         def worker() -> None:
@@ -872,12 +1078,7 @@ class Module08View(ttk.Frame):
                 self._events.put((req_seq, on_ok, res, None))
             except ApiError as exc:
                 self._events.put(
-                    (
-                        req_seq,
-                        lambda _r: (self.btn_publish.set_enabled(True), self.status_var.set(str(exc))),
-                        {},
-                        None,
-                    )
+                    (req_seq, lambda _r: (self.btn_publish.configure(state="normal"), self.status_var.set(str(exc))), {}, None)
                 )
 
         threading.Thread(target=worker, daemon=True).start()
@@ -891,7 +1092,7 @@ class Module08View(ttk.Frame):
             limit=50,
             offset=0,
         )
-        self.status_var.set("Đang tải bảng tin...")
+        self.status_var.set("Đang tải...")
         self._request_async("GET", path, None, self._show_feed)
 
     def _clear_cards(self) -> None:
@@ -901,52 +1102,49 @@ class Module08View(ttk.Frame):
     def _show_feed(self, response: dict) -> None:
         items = response.get("items")
         if not isinstance(items, list):
-            self.status_var.set("Dữ liệu bảng tin từ máy chủ không hợp lệ.")
+            self.status_var.set("Dữ liệu bảng tin không hợp lệ.")
             return
         self._feed_items = [it for it in items if isinstance(it, dict)]
         self._clear_cards()
 
         if not self._feed_items:
-            empty = tk.Frame(
+            empty = ctk.CTkFrame(
                 self.cards_container,
-                bg=PALETTE["bg_card"],
-                highlightthickness=1,
-                highlightbackground=PALETTE["border"],
-                padx=24,
-                pady=28,
+                fg_color="#FFFFFF",
+                corner_radius=14,
+                border_width=1,
+                border_color=PALETTE["border"],
             )
-            empty.pack(fill="x", pady=8)
-            tk.Label(
+            empty.pack(fill="x", pady=6)
+            ctk.CTkLabel(
                 empty,
-                text="Chưa có bài viết hoặc thông báo nào trong mục này.",
-                bg=PALETTE["bg_card"],
-                fg=PALETTE["text_muted"],
-                font=(UI_FONT, 11, "bold"),
-            ).pack()
-            tk.Label(
+                text="Chưa có bài viết nào trong chủ đề này",
+                font=ui_font(14, "bold"),
+                text_color=PALETTE["text_main"],
+            ).pack(pady=(28, 4))
+            ctk.CTkLabel(
                 empty,
-                text="Hãy chia sẻ một bài viết đầu tiên ở khung phía trên để khởi động cộng đồng!",
-                bg=PALETTE["bg_card"],
-                fg=PALETTE["text_light"],
-                font=(UI_FONT, 9),
-            ).pack(pady=(4, 0))
+                text="Hãy chia sẻ một ghi chú, câu hỏi hoặc tài liệu ở khung trên để bắt đầu.",
+                font=ui_font(12),
+                text_color=PALETTE["text_light"],
+            ).pack(pady=(0, 28))
         else:
             for item in self._feed_items:
                 self._render_feed_card(item)
 
-        self.feed_canvas.yview_moveto(0.0)
-        self.status_var.set(f"Hiển thị {len(self._feed_items)} nội dung mới nhất")
+        self.status_var.set(f"{len(self._feed_items)} bài viết")
 
     def _render_feed_card(self, item: dict) -> None:
-        card = tk.Frame(
+        card = ctk.CTkFrame(
             self.cards_container,
-            bg=PALETTE["bg_card"],
-            highlightthickness=1,
-            highlightbackground=PALETTE["border"],
-            padx=14,
-            pady=12,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
         )
         card.pack(fill="x", pady=(0, 10))
+        inner = ctk.CTkFrame(card, fg_color="transparent")
+        inner.pack(fill="x", padx=16, pady=14)
 
         item_type = item.get("item_type") or "BaiViet"
         item_id = int(item.get("item_id") or 0)
@@ -957,209 +1155,203 @@ class Module08View(ttk.Frame):
         category_label = FEED_CODE_TO_LABEL.get(str(item.get("category") or ""), str(item.get("category") or ""))
 
         # Card Header
-        hdr = tk.Frame(card, bg=PALETTE["bg_card"])
+        hdr = ctk.CTkFrame(inner, fg_color="transparent")
         hdr.pack(fill="x")
 
         initials = "".join(p[0] for p in author_name.split()[:2]).upper() or "SV"
-        av = tk.Label(
+        av = ctk.CTkLabel(
             hdr,
             text=initials,
-            bg=PALETTE["primary"],
-            fg="#ffffff",
-            font=(UI_FONT, 9, "bold"),
-            padx=8,
-            pady=5,
+            fg_color=PALETTE["bg_subtle"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(11, "bold"),
+            corner_radius=999,
+            width=34,
+            height=34,
             cursor="hand2" if author_id else "arrow",
         )
         av.pack(side="left", padx=(0, 10))
 
-        meta_col = tk.Frame(hdr, bg=PALETTE["bg_card"])
-        meta_col.pack(side="left", fill="x", expand=True)
-        name_lbl = tk.Label(
-            meta_col,
+        meta = ctk.CTkFrame(hdr, fg_color="transparent")
+        meta.pack(side="left", fill="x", expand=True)
+        name_lbl = ctk.CTkLabel(
+            meta,
             text=author_name,
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_main"],
-            font=(UI_FONT, 10, "bold"),
+            font=ui_font(13, "bold"),
+            text_color=PALETTE["text_main"],
+            anchor="w",
             cursor="hand2" if author_id else "arrow",
         )
         name_lbl.pack(anchor="w")
         if author_id:
             for w in (av, name_lbl):
-                w.bind(
-                    "<Button-1>",
-                    lambda _e, uid=int(author_id), nm=author_name: self._open_profile(uid, nm),
-                )
+                w.bind("<Button-1>", lambda _e, uid=int(author_id), nm=author_name: self._open_profile(uid, nm))
 
-        sub_parts = [f"🏫 {community_name}"]
-        if category_label:
+        sub_parts = [community_name]
+        if category_label and category_label != ITEM_TYPE_BADGES.get(item_type, ("",))[0]:
             sub_parts.append(category_label)
         if created_text:
             sub_parts.append(created_text)
-        tk.Label(
-            meta_col,
+        ctk.CTkLabel(
+            meta,
             text="  ·  ".join(sub_parts),
-            bg=PALETTE["bg_card"],
-            fg=PALETTE["text_light"],
-            font=(UI_FONT, 8),
+            font=ui_font(11),
+            text_color=PALETTE["text_light"],
+            anchor="w",
         ).pack(anchor="w")
 
-        badge_text, badge_bg, badge_fg = ITEM_TYPE_BADGES.get(item_type, ("📌 Nội dung", "#f1f5f9", "#334155"))
-        tk.Label(
+        badge_text, badge_bg, badge_fg = ITEM_TYPE_BADGES.get(item_type, ("Nội dung", "#F4F4F5", "#52525B"))
+        ctk.CTkLabel(
             hdr,
             text=badge_text,
-            bg=badge_bg,
-            fg=badge_fg,
-            font=(UI_FONT, 8, "bold"),
-            padx=8,
+            fg_color=badge_bg,
+            text_color=badge_fg,
+            font=ui_font(11, "bold"),
+            corner_radius=999,
+            padx=10,
             pady=3,
         ).pack(side="right", anchor="n")
 
-        # Card Title & Content
+        # Title & Body
         title = (item.get("title") or "").strip()
         if title:
-            tk.Label(
-                card,
+            ctk.CTkLabel(
+                inner,
                 text=title,
-                bg=PALETTE["bg_card"],
-                fg=PALETTE["text_main"],
-                font=(UI_FONT, 11, "bold"),
-                wraplength=760,
+                font=ui_font(14, "bold"),
+                text_color=PALETTE["text_main"],
+                wraplength=600,
                 justify="left",
                 anchor="w",
-            ).pack(fill="x", pady=(8, 2))
+            ).pack(fill="x", pady=(10, 2))
 
         content = (item.get("content") or "").strip()
         if content:
-            tk.Label(
-                card,
+            ctk.CTkLabel(
+                inner,
                 text=content,
-                bg=PALETTE["bg_card"],
-                fg="#1e293b",
-                font=(UI_FONT, 10),
-                wraplength=760,
+                font=ui_font(13),
+                text_color="#27272A",
+                wraplength=600,
                 justify="left",
                 anchor="w",
-            ).pack(fill="x", pady=(6, 4))
+            ).pack(fill="x", pady=(8, 4))
 
         attachment = (item.get("attachment") or "").strip()
         if attachment:
-            tk.Label(
-                card,
-                text=f"📎 Đính kèm: {attachment}",
-                bg=PALETTE["bg_subtle"],
-                fg=PALETTE["text_muted"],
-                font=(UI_FONT, 9),
-                padx=8,
-                pady=4,
+            att = ctk.CTkFrame(inner, fg_color=PALETTE["bg_subtle"], corner_radius=8)
+            att.pack(fill="x", pady=(6, 4))
+            ctk.CTkLabel(
+                att,
+                text=f"Tệp đính kèm: {attachment}",
+                font=ui_font(11),
+                text_color=PALETTE["text_muted"],
                 anchor="w",
-            ).pack(fill="x", pady=(4, 4))
+            ).pack(fill="x", padx=10, pady=5)
 
-        # Divider + Action Bar
-        tk.Frame(card, bg=PALETTE["border"], height=1).pack(fill="x", pady=(8, 8))
-        act = tk.Frame(card, bg=PALETTE["bg_card"])
+        # Hairline + Action Footer
+        ctk.CTkFrame(inner, fg_color=PALETTE["border"], height=1).pack(fill="x", pady=(10, 8))
+        act = ctk.CTkFrame(inner, fg_color="transparent")
         act.pack(fill="x")
 
         if item_type == "BaiViet" and item_id:
-            liked_state = {"liked": bool(item.get("liked_by_me")), "count": int(item.get("likes_count") or 0)}
+            st = {"liked": bool(item.get("liked_by_me")), "count": int(item.get("likes_count") or 0)}
 
-            def _like_text() -> str:
-                icon = "💙 Đã thích" if liked_state["liked"] else "👍 Thích"
-                return f"{icon} ({liked_state['count']})"
-
-            like_btn = FlatButton(
+            like_btn = ctk.CTkButton(
                 act,
-                _like_text(),
-                lambda: None,
-                bg=PALETTE["student_soft"] if liked_state["liked"] else PALETTE["bg_subtle"],
-                hover_bg="#dbeafe" if liked_state["liked"] else "#e2e8f0",
-                fg=PALETTE["primary"] if liked_state["liked"] else PALETTE["text_main"],
-                font=(UI_FONT, 9, "bold"),
-                padx=10,
-                pady=4,
+                text=f"{'♥ Đã thích' if st['liked'] else '♡ Thích'} · {st['count']}",
+                fg_color=PALETTE["rose_bg"] if st["liked"] else "transparent",
+                hover_color="#FFE4E6" if st["liked"] else PALETTE["bg_subtle"],
+                text_color=PALETTE["rose"] if st["liked"] else PALETTE["text_muted"],
+                font=ui_font(12, "bold"),
+                corner_radius=8,
+                height=30,
+                width=96,
             )
 
-            def _toggle_like(pid=item_id, st=liked_state, btn=like_btn):
+            def _toggle_like(pid=item_id, state=st, btn=like_btn):
                 def on_ok(resp: dict):
-                    st["liked"] = bool(resp.get("liked", not st["liked"]))
+                    state["liked"] = bool(resp.get("liked", not state["liked"]))
                     if "likes_count" in resp:
-                        st["count"] = int(resp["likes_count"])
+                        state["count"] = int(resp["likes_count"])
                     else:
-                        st["count"] = max(0, st["count"] + (1 if st["liked"] else -1))
-                    btn.set_text(
-                        f"{'💙 Đã thích' if st['liked'] else '👍 Thích'} ({st['count']})"
-                    )
-                    btn.configure_style(
-                        bg=PALETTE["student_soft"] if st["liked"] else PALETTE["bg_subtle"],
-                        hover_bg="#dbeafe" if st["liked"] else "#e2e8f0",
-                        fg=PALETTE["primary"] if st["liked"] else PALETTE["text_main"],
+                        state["count"] = max(0, state["count"] + (1 if state["liked"] else -1))
+                    btn.configure(
+                        text=f"{'♥ Đã thích' if state['liked'] else '♡ Thích'} · {state['count']}",
+                        fg_color=PALETTE["rose_bg"] if state["liked"] else "transparent",
+                        hover_color="#FFE4E6" if state["liked"] else PALETTE["bg_subtle"],
+                        text_color=PALETTE["rose"] if state["liked"] else PALETTE["text_muted"],
                     )
 
                 self._request_async("POST", f"/api/m03/posts/{pid}/like", {}, on_ok)
 
-            like_btn._command = _toggle_like
+            like_btn.configure(command=_toggle_like)
             like_btn.pack(side="left", padx=(0, 6))
 
             cmt_count = int(item.get("comments_count") or 0)
-            cmt_btn = FlatButton(
+            cmt_btn = ctk.CTkButton(
                 act,
-                f"💬 Bình luận ({cmt_count})",
-                lambda: None,
-                bg=PALETTE["bg_subtle"],
-                hover_bg="#e2e8f0",
-                fg=PALETTE["text_main"],
-                font=(UI_FONT, 9, "bold"),
-                padx=10,
-                pady=4,
+                text=f"Bình luận · {cmt_count}",
+                fg_color="transparent",
+                hover_color=PALETTE["bg_subtle"],
+                text_color=PALETTE["text_muted"],
+                font=ui_font(12, "bold"),
+                corner_radius=8,
+                height=30,
+                width=102,
             )
-            cmt_btn._command = lambda pid=item_id, nm=author_name, btn=cmt_btn: _CommentsDialog(
-                self,
-                post_id=pid,
-                author_name=nm,
-                server_url_provider=self.server_url_provider,
-                token_provider=self.token_provider,
-                get_current_user=self._get_current_user,
-                on_count_changed=lambda cnt, b=btn: b.set_text(f"💬 Bình luận ({cnt})"),
+            cmt_btn.configure(
+                command=lambda pid=item_id, nm=author_name, btn=cmt_btn: _CommentsDialog(
+                    self,
+                    post_id=pid,
+                    author_name=nm,
+                    server_url_provider=self.server_url_provider,
+                    token_provider=self.token_provider,
+                    get_current_user=self._get_current_user,
+                    on_count_changed=lambda cnt, b=btn: b.configure(text=f"Bình luận · {cnt}"),
+                )
             )
             cmt_btn.pack(side="left", padx=(0, 6))
         elif callable(self._on_open_page):
             jump_map = {
-                "TaiLieu": ("m04", "📚 Mở Kho tài liệu →"),
-                "CauHoi": ("m05", "❓ Mở Diễn đàn Q&A →"),
-                "TinTruong": ("m07", "🎓 Mở Tin tức Campus →"),
+                "TaiLieu": ("m04", "Mở Kho tài liệu ↗"),
+                "CauHoi": ("m05", "Mở Hỏi đáp Q&A ↗"),
+                "TinTruong": ("m07", "Mở Tin tức Campus ↗"),
             }
             if item_type in jump_map:
-                page_key, btn_lbl = jump_map[item_type]
-                FlatButton(
+                pkey, lbl = jump_map[item_type]
+                ctk.CTkButton(
                     act,
-                    btn_lbl,
-                    lambda k=page_key: self._on_open_page(k),
-                    bg=PALETTE["student_soft"],
-                    hover_bg="#dbeafe",
-                    fg=PALETTE["primary"],
-                    font=(UI_FONT, 9, "bold"),
-                    padx=10,
-                    pady=4,
+                    text=lbl,
+                    command=lambda k=pkey: self._on_open_page(k),
+                    fg_color=PALETTE["bg_subtle"],
+                    hover_color=PALETTE["bg_hover"],
+                    text_color=PALETTE["text_main"],
+                    font=ui_font(12, "bold"),
+                    corner_radius=8,
+                    height=30,
+                    width=136,
                 ).pack(side="left", padx=(0, 6))
 
         if author_id:
-            FlatButton(
+            ctk.CTkButton(
                 act,
-                "👤 Hồ sơ",
-                lambda uid=int(author_id), nm=author_name: self._open_profile(uid, nm),
-                bg=PALETTE["bg_subtle"],
-                hover_bg="#e2e8f0",
-                fg=PALETTE["text_muted"],
-                font=(UI_FONT, 9, "bold"),
-                padx=10,
-                pady=4,
-            ).pack(side="left", padx=(0, 6))
+                text="Hồ sơ",
+                command=lambda uid=int(author_id), nm=author_name: self._open_profile(uid, nm),
+                fg_color="transparent",
+                hover_color=PALETTE["bg_subtle"],
+                text_color=PALETTE["text_muted"],
+                font=ui_font(12),
+                corner_radius=8,
+                height=30,
+                width=60,
+            ).pack(side="left")
 
         if item_id:
-            FlatButton(
+            ctk.CTkButton(
                 act,
-                "🚩 Báo cáo",
-                lambda lt=item_type, tid=item_id, nm=author_name: ReportViolationDialog(
+                text="Báo cáo",
+                command=lambda lt=item_type, tid=item_id, nm=author_name: ReportViolationDialog(
                     self,
                     get_server_url=self.server_url_provider,
                     get_token=self.token_provider,
@@ -1168,12 +1360,13 @@ class Module08View(ttk.Frame):
                     target_label=f"{badge_text} của {nm} (#{tid})",
                     on_submitted=lambda msg: self.status_var.set(msg),
                 ),
-                bg=PALETTE["bg_subtle"],
-                hover_bg=PALETTE["danger_bg"],
-                fg=PALETTE["text_muted"],
-                font=(UI_FONT, 9, "bold"),
-                padx=10,
-                pady=4,
+                fg_color="transparent",
+                hover_color=PALETTE["danger_bg"],
+                text_color=PALETTE["text_light"],
+                font=ui_font(11),
+                corner_radius=8,
+                height=28,
+                width=68,
             ).pack(side="right")
 
     def _open_profile(self, user_id: int, fallback_name: str) -> None:
@@ -1199,10 +1392,10 @@ class Module08View(ttk.Frame):
             if labels:
                 self.block_pick_cb.current(0)
                 self._on_block_pick()
-                self.status_var.set(f"Tìm thấy {len(rows)} tài khoản phù hợp.")
+                self.status_var.set(f"Tìm thấy {len(rows)} tài khoản.")
             else:
                 self.block_pick_var.set("")
-                self.status_var.set("Không tìm thấy tài khoản nào khớp từ khóa.")
+                self.status_var.set("Không tìm thấy tài khoản phù hợp.")
 
         self._request_async("GET", path, None, on_ok)
 
@@ -1215,9 +1408,9 @@ class Module08View(ttk.Frame):
         self._request_async("GET", "/api/m08/privacy", None, self._show_privacy)
 
     def on_session_changed(self) -> None:
-        """Reload feed, communities, privacy settings, and block list when auth session changes."""
         self._session_seq += 1
         if self.token_provider().strip():
+            self._refresh_rail_context()
             self._load_communities()
             self.load_privacy()
             self.refresh_feed()
@@ -1228,8 +1421,7 @@ class Module08View(ttk.Frame):
             self._search_users_data = []
             self._clear_cards()
             self.composer_text.delete("1.0", "end")
-            self.comp_comm_cb["values"] = []
-            self.comp_comm_var.set("")
+            self.comp_comm_var.set("Chọn cộng đồng")
             self.category_var.set(FEED_CATEGORIES[0][1] if self._embedded_shell else "Tất cả")
             self.block_search_var.set("")
             self.block_pick_var.set("")
@@ -1246,7 +1438,7 @@ class Module08View(ttk.Frame):
     def _show_privacy(self, response: dict) -> None:
         settings = response.get("settings", {})
         if not isinstance(settings, dict):
-            self.status_var.set("Cài đặt quyền riêng tư từ máy chủ không hợp lệ.")
+            self.status_var.set("Cài đặt quyền riêng tư không hợp lệ.")
             return
         for key, variable in self.privacy_vars.items():
             value = settings.get(key)
@@ -1254,7 +1446,7 @@ class Module08View(ttk.Frame):
                 variable.set(PRIVACY_LABELS[value])
             elif value in PRIVACY_CODE_BY_LABEL:
                 variable.set(value)
-        self.status_var.set("Đã đồng bộ cài đặt quyền riêng tư.")
+        self.status_var.set("Đã lưu cài đặt quyền riêng tư.")
 
     def save_privacy(self) -> None:
         payload = {
@@ -1269,45 +1461,29 @@ class Module08View(ttk.Frame):
     def _show_blocks(self, response: dict) -> None:
         items = response.get("items")
         if not isinstance(items, list):
-            self.status_var.set("Danh sách chặn từ máy chủ không hợp lệ.")
             return
         self.blocks_tree.delete(*self.blocks_tree.get_children())
         for item in items:
-            if not isinstance(item, dict):
-                continue
-            self.blocks_tree.insert(
-                "",
-                "end",
-                values=(item.get("user_id", ""), item.get("full_name", "")),
-            )
+            if isinstance(item, dict):
+                self.blocks_tree.insert("", "end", values=(item.get("user_id", ""), item.get("full_name", "")))
 
     def block_user(self) -> None:
         target_id = self.block_target_var.get().strip()
         if not target_id.isdecimal() or int(target_id) < 1:
-            self.status_var.set("Hãy chọn người dùng cần chặn hoặc nhập mã số hợp lệ.")
+            self.status_var.set("Hãy chọn tài khoản hoặc nhập mã số hợp lệ.")
             return
-        self._request_async(
-            "POST",
-            f"/api/m08/block/{path_segment(target_id)}",
-            {},
-            self._block_updated,
-        )
+        self._request_async("POST", f"/api/m08/block/{path_segment(target_id)}", {}, self._block_updated)
 
     def unblock_selected(self) -> None:
         selected = self.blocks_tree.selection()
         if not selected:
-            self.status_var.set("Chọn một tài khoản trong danh sách để gỡ chặn.")
+            self.status_var.set("Chọn tài khoản trong danh sách để gỡ chặn.")
             return
         target_id = self.blocks_tree.item(selected[0], "values")[0]
-        self._request_async(
-            "DELETE",
-            f"/api/m08/block/{path_segment(target_id)}",
-            None,
-            self._block_updated,
-        )
+        self._request_async("DELETE", f"/api/m08/block/{path_segment(target_id)}", None, self._block_updated)
 
     def _block_updated(self, _response: dict) -> None:
         self.block_target_var.set("")
-        self.status_var.set("Đã cập nhật danh sách chặn & làm mới bảng tin.")
+        self.status_var.set("Đã cập nhật danh sách chặn.")
         self.load_blocks()
         self.refresh_feed()

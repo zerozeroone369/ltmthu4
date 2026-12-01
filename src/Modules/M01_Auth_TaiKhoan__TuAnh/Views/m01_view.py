@@ -232,8 +232,8 @@ class Module01View(ttk.Frame):
         self.notebook.add(self.login_tab, text="Đăng nhập")
         self.notebook.add(self.register_tab, text="Đăng ký")
         self.notebook.add(self.forgot_tab, text="Quên mật khẩu (OTP)")
-        self.notebook.add(self.profile_tab, text="👤 Hồ sơ & Riêng tư")
-        self.notebook.add(self.password_tab, text="🔐 Đổi mật khẩu")
+        self.notebook.add(self.profile_tab, text="Hồ sơ & Riêng tư")
+        self.notebook.add(self.password_tab, text="Đổi mật khẩu")
         self.notebook.add(self.admin_tab, text="Quản trị Admin (M10)")
 
         self._build_login_tab()

@@ -273,10 +273,10 @@ class Module05View(ttk.Frame):
         ans_actions = ttk.Frame(bottom_frame)
         ans_actions.pack(fill="x")
 
-        ttk.Button(ans_actions, text="👍 Upvote hữu ích", command=self.upvote_selected_answer).pack(side="left", padx=(0, 6))
-        ttk.Button(ans_actions, text="✔ Chốt đáp án đúng", command=self.mark_correct_selected_answer).pack(side="left", padx=(0, 6))
-        ttk.Button(ans_actions, text="🚩 Báo cáo câu hỏi", command=self.report_selected_question).pack(side="left", padx=(0, 6))
-        ttk.Button(ans_actions, text="✍ Trả lời câu hỏi này", command=self.open_answer_dialog).pack(side="right")
+        ttk.Button(ans_actions, text="Upvote", command=self.upvote_selected_answer).pack(side="left", padx=(0, 6))
+        ttk.Button(ans_actions, text="Chốt đáp án đúng", command=self.mark_correct_selected_answer).pack(side="left", padx=(0, 6))
+        ttk.Button(ans_actions, text="Báo cáo", command=self.report_selected_question).pack(side="left", padx=(0, 6))
+        ttk.Button(ans_actions, text="Trả lời câu hỏi", command=self.open_answer_dialog).pack(side="right")
 
     # =========================================================================
     # TẢI DỮ LIỆU
