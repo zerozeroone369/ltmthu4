@@ -27,7 +27,7 @@ def get_feed(user_id: int, category: str | None, limit: int, offset: int) -> lis
     """Return authorized feed items, prioritizing the viewer's class through school."""
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
-            """
+            r"""
             WITH RECURSIVE viewer AS (
                 SELECT "MaNguoiDung", "MaLop"
                 FROM "NguoiDung"
@@ -41,7 +41,6 @@ def get_feed(user_id: int, category: str | None, limit: int, offset: int) -> lis
                     (cls."MaCongDong" IS NOT NULL AND c."MaCongDong" = cls."MaCongDong")
                     OR (
                         cls."MaCongDong" IS NULL
-                        AND (c."MaCongDongCha" IS NULL OR c."CapDo" = 'Truong')
                         AND c."TrangThai" = 'DangHoatDong'
                     )
                 )
@@ -90,6 +89,7 @@ def get_feed(user_id: int, category: str | None, limit: int, offset: int) -> lis
                         SELECT 1 FROM "TuongTac" t
                         JOIN viewer v ON v."MaNguoiDung" = t."MaNguoiDung"
                         WHERE t."MaBaiViet" = p."MaBaiViet"
+                          AND t."LoaiTuongTac" = 'Thich'
                     ) AS liked_by_me,
                     p."NgayTao" AS created_at,
                     COALESCE(scope.depth, 5) AS community_depth
@@ -108,12 +108,18 @@ def get_feed(user_id: int, category: str | None, limit: int, offset: int) -> lis
                   AND (
                       p."MaNguoiDung" = viewer."MaNguoiDung"
                       OR COALESCE(
-                          NULLIF(author."CaiDatRiengTu"::jsonb ->> 'hienBaiViet', ''),
+                          CASE
+                              WHEN author."CaiDatRiengTu" ~ '^\s*\{.*\}\s*$'
+                              THEN NULLIF(author."CaiDatRiengTu"::jsonb ->> 'hienBaiViet', '')
+                          END,
                           'CongDong'
                       ) = 'CongDong'
                       OR (
                           COALESCE(
-                              NULLIF(author."CaiDatRiengTu"::jsonb ->> 'hienBaiViet', ''),
+                              CASE
+                                  WHEN author."CaiDatRiengTu" ~ '^\s*\{.*\}\s*$'
+                                  THEN NULLIF(author."CaiDatRiengTu"::jsonb ->> 'hienBaiViet', '')
+                              END,
                               'CongDong'
                           ) = 'BanBe'
                           AND EXISTS (

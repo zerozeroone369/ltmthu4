@@ -20,6 +20,7 @@ import urllib.error
 import urllib.request
 import uuid
 
+from client_ui import ReportViolationDialog, release_tk_variables
 from src.Shared.client_api import ApiError, query_path, request_json
 
 
@@ -32,19 +33,68 @@ class Module04View(ttk.Frame):
         server_url: str = "",
         token_provider: Callable[[], str] | None = None,
         server_url_provider: Callable[[], str] | None = None,
+        embedded_shell: bool = False,
     ):
         super().__init__(parent, padding=12)
         self.server_url = server_url or "http://127.0.0.1:8000"
         self.token_provider = token_provider or (lambda: "")
         self.server_url_provider = server_url_provider or (lambda: self.server_url)
+        self._embedded_shell = embedded_shell
 
         self._events: queue.Queue = queue.Queue()
         self._subjects: list[dict] = []
+        self._communities: list[dict] = []
         self._docs_data: list[dict] = []
+        self._drain_after_id: str | None = None
+        self._init_after_id: str | None = None
 
         self._build_ui()
-        self.after(100, self._drain_events)
+        self.bind("<Destroy>", self._on_destroy_event)
+        self._drain_after_id = self.after(100, self._drain_events)
+        if not self._embedded_shell:
+            self._init_after_id = self.after(150, self._load_initial)
+
+    def _on_destroy_event(self, event) -> None:
+        if event.widget is self:
+            self._cleanup_resources()
+
+    def _cleanup_resources(self) -> None:
+        for aid in (self._drain_after_id, self._init_after_id):
+            if aid:
+                try:
+                    self.after_cancel(aid)
+                except tk.TclError:
+                    pass
+        self._drain_after_id = None
+        self._init_after_id = None
+        while not self._events.empty():
+            try:
+                self._events.get_nowait()
+            except queue.Empty:
+                break
+        release_tk_variables(self)
+
+    def _load_initial(self) -> None:
+        self._init_after_id = None
+        if not self.winfo_exists():
+            return
         self.load_subjects()
+        self.load_communities()
+        self.refresh_documents()
+
+    def destroy(self) -> None:
+        self._cleanup_resources()
+        super().destroy()
+
+    def on_session_changed(self) -> None:
+        if not self.token_provider().strip():
+            self._docs_data = []
+            for item in self.tree.get_children():
+                self.tree.delete(item)
+            self.status_var.set("Đã đăng xuất.")
+            return
+        self.load_subjects()
+        self.load_communities()
         self.refresh_documents()
 
     def _drain_events(self) -> None:
@@ -55,7 +105,8 @@ class Module04View(ttk.Frame):
                 fn(*args)
             except Exception:
                 pass
-        self.after(100, self._drain_events)
+        if self.winfo_exists():
+            self._drain_after_id = self.after(100, self._drain_events)
 
     def _post_event(self, fn: Callable, *args) -> None:
         self._events.put((fn, args))
@@ -66,23 +117,26 @@ class Module04View(ttk.Frame):
     def _build_ui(self) -> None:
         # Tiêu đề Header
         header = ttk.Frame(self)
-        header.pack(fill="x", pady=(0, 10))
+        header.pack(fill="x", pady=(0, 8))
 
-        ttk.Label(
-            header,
-            text="M4 · Kho Tài Liệu Học Tập & Truyền Tệp",
-            font=("Segoe UI", 13, "bold"),
-        ).pack(side="left")
+        if not self._embedded_shell:
+            ttk.Label(
+                header,
+                text="M4 · Kho Tài Liệu Học Tập & Truyền Tệp",
+                font=("Segoe UI", 13, "bold"),
+            ).pack(side="left")
 
-        ttk.Label(
-            header,
-            text="Phụ trách: Huy (Full-stack)",
-            foreground="#2563eb",
-            font=("Segoe UI", 10, "italic"),
-        ).pack(side="left", padx=12)
+            ttk.Label(
+                header,
+                text="Phụ trách: Huy (Full-stack)",
+                foreground="#2563eb",
+                font=("Segoe UI", 10, "italic"),
+            ).pack(side="left", padx=12)
 
         self.status_var = tk.StringVar(value="Sẵn sàng")
-        ttk.Label(header, textvariable=self.status_var, foreground="#64748b").pack(side="right")
+        ttk.Label(header, textvariable=self.status_var, foreground="#64748b").pack(
+            side="left" if self._embedded_shell else "right"
+        )
 
         # Thanh tìm kiếm & lọc
         filter_bar = ttk.LabelFrame(self, text="Tìm kiếm & Bộ lọc tài liệu", padding=8)
@@ -97,6 +151,7 @@ class Module04View(ttk.Frame):
             width=22,
         )
         self.subject_cb.pack(side="left", padx=(0, 10))
+        self.subject_cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_documents())
 
         ttk.Label(filter_bar, text="Từ khóa:").pack(side="left", padx=(0, 4))
         self.search_entry = ttk.Entry(filter_bar, width=28)
@@ -141,14 +196,16 @@ class Module04View(ttk.Frame):
 
         self.tree.pack(side="left", fill="both", expand=True)
         tree_scroll.pack(side="right", fill="y")
+        self.tree.bind("<Double-1>", lambda _e: self.show_document_detail())
 
         # Thanh thao tác bên dưới
         actions = ttk.Frame(self)
         actions.pack(fill="x")
 
         ttk.Button(actions, text="Xem chi tiết", command=self.show_document_detail).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Tải tệp về máy (Download)", command=self.download_selected).pack(side="left", padx=(0, 6))
-        ttk.Button(actions, text="Đánh giá sao (1-5★)", command=self.open_rate_dialog).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="⬇ Tải tệp về máy", command=self.download_selected).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="★ Đánh giá sao (1-5★)", command=self.open_rate_dialog).pack(side="left", padx=(0, 6))
+        ttk.Button(actions, text="🚩 Báo cáo vi phạm", command=self.report_selected_doc).pack(side="right")
 
     # =========================================================================
     # TẢI DỮ LIỆU
@@ -161,15 +218,30 @@ class Module04View(ttk.Frame):
                 url = self._get_server_url()
                 data = request_json(url, "GET", "/api/m04/subjects")
                 items = data.get("items", [])
-                self._subjects = items
                 names = ["Tất cả"] + [f"{s.get('KyHieuMonHoc', '')} - {s.get('TenMonHoc', '')}" for s in items]
-                self._post_event(self._apply_subjects, names)
+                self._post_event(self._apply_subjects, items, names)
             except Exception as e:
                 self._post_event(self.status_var.set, f"Lỗi tải môn học: {e}")
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_subjects(self, names: list[str]) -> None:
+    def load_communities(self) -> None:
+        def worker():
+            try:
+                url = self._get_server_url()
+                data = request_json(url, "GET", "/api/m02/communities/tree")
+                items = data.get("items", [])
+                self._post_event(self._apply_communities, items)
+            except Exception:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
+
+    def _apply_communities(self, items: list[dict]) -> None:
+        self._communities = items
+
+    def _apply_subjects(self, items: list[dict], names: list[str]) -> None:
+        self._subjects = items
         self.subject_cb["values"] = names
         if names:
             self.subject_cb.current(0)
@@ -178,6 +250,8 @@ class Module04View(ttk.Frame):
         """Lấy danh sách tài liệu theo bộ lọc."""
         if not self._subjects:
             self.load_subjects()
+        if not self._communities:
+            self.load_communities()
         self.status_var.set("Đang tìm kiếm tài liệu...")
         kw = self.search_entry.get().strip()
 
@@ -193,7 +267,6 @@ class Module04View(ttk.Frame):
                 path = query_path("/api/m04/documents/search", keyword=kw, ma_mon_hoc=sub_id, limit=50)
                 data = request_json(url, "GET", path)
                 items = data.get("items", [])
-                self._docs_data = items
                 self._post_event(self._apply_documents, items)
             except Exception as e:
                 self._post_event(self.status_var.set, f"Lỗi: {e}")
@@ -201,6 +274,7 @@ class Module04View(ttk.Frame):
         threading.Thread(target=worker, daemon=True).start()
 
     def _apply_documents(self, docs: list[dict]) -> None:
+        self._docs_data = docs
         for item in self.tree.get_children():
             self.tree.delete(item)
 
@@ -265,13 +339,35 @@ class Module04View(ttk.Frame):
             try:
                 base_url = self._get_server_url()
                 url = f"{base_url}/api/m04/documents/{doc_id}/download"
-                urllib.request.urlretrieve(url, save_path)
+                tok = self.token_provider().strip()
+                headers = {"Authorization": f"Bearer {tok}"} if tok else {}
+                req = urllib.request.Request(url, headers=headers)
+                with urllib.request.urlopen(req, timeout=60) as resp, open(save_path, "wb") as fh:
+                    while True:
+                        chunk = resp.read(65536)
+                        if not chunk:
+                            break
+                        fh.write(chunk)
                 self._post_event(self._on_download_complete, save_path)
             except Exception as e:
                 self._post_event(messagebox.showerror, "Lỗi tải về", str(e))
                 self._post_event(self.status_var.set, f"Lỗi tải về: {e}")
 
         threading.Thread(target=worker, daemon=True).start()
+
+    def report_selected_doc(self) -> None:
+        doc = self._get_selected_doc()
+        if not doc:
+            return
+        ReportViolationDialog(
+            self,
+            get_server_url=self._get_server_url,
+            get_token=self.token_provider,
+            loai_noi_dung="TaiLieu",
+            id_noi_dung=int(doc["MaTaiLieu"]),
+            target_label=f"Tài liệu #{doc['MaTaiLieu']}: {doc.get('TieuDe', '')}",
+            on_submitted=lambda msg: self.status_var.set(msg),
+        )
 
     def _on_download_complete(self, path: str) -> None:
         self.status_var.set(f"Đã tải tệp về: {Path(path).name}")
@@ -293,7 +389,8 @@ class Module04View(ttk.Frame):
         def worker():
             try:
                 url = self._get_server_url()
-                data = request_json(url, "GET", f"/api/m04/documents/{doc_id}")
+                tok = self.token_provider().strip()
+                data = request_json(url, "GET", f"/api/m04/documents/{doc_id}", token=tok)
                 self._post_event(self._display_detail_dialog, data)
             except Exception as e:
                 self._post_event(messagebox.showerror, "Lỗi", str(e))
@@ -314,12 +411,13 @@ class Module04View(ttk.Frame):
 
         ttk.Label(content, text=doc.get("TieuDe"), font=("Segoe UI", 12, "bold"), wraplength=520).pack(anchor="w", pady=(0, 6))
 
+        avg_score = float(doc.get("DiemDanhGiaTB") or 0.0)
         info_text = (
             f"Môn học: {doc.get('TenMonHoc', '')} ({doc.get('KyHieuMonHoc', '')})\n"
-            f"Người đăng: {doc.get('TenNguoiDang', '')} ({doc.get('EmailNguoiDang', '')})\n"
+            f"Người đăng: {doc.get('TenNguoiDang', '')}\n"
             f"Cộng đồng: {doc.get('TenCongDong', '')}\n"
-            f"Tên tệp gốc: {doc.get('TenTep', '')} · Dung lượng: {doc.get('KichThuocByte', 0)/1024:.1f} KB\n"
-            f"Lượt tải: {doc.get('SoLuotTai', 0)} · Đánh giá trung bình: ★ {doc.get('DiemDanhGiaTB', 0.0):.2f}/5"
+            f"Tên tệp gốc: {doc.get('TenTep', '')} · Dung lượng: {float(doc.get('KichThuocByte') or 0)/1024:.1f} KB\n"
+            f"Lượt tải: {doc.get('SoLuotTai', 0)} · Đánh giá trung bình: ★ {avg_score:.2f}/5"
         )
         ttk.Label(content, text=info_text, justify="left", foreground="#334155").pack(anchor="w", pady=(0, 8))
 
@@ -352,6 +450,12 @@ class Module04View(ttk.Frame):
                 r_text.insert("end", f"{author} · {stars} ({date})\n  {comment}\n\n")
 
         r_text.config(state="disabled")
+
+        d_btns = ttk.Frame(content)
+        d_btns.pack(fill="x", pady=(10, 0))
+        ttk.Button(d_btns, text="⬇ Tải về máy", command=lambda: (top.destroy(), self.download_selected())).pack(side="left")
+        ttk.Button(d_btns, text="★ Đánh giá", command=lambda: (top.destroy(), self.open_rate_dialog())).pack(side="left", padx=6)
+        ttk.Button(d_btns, text="Đóng", command=top.destroy).pack(side="right")
 
     # =========================================================================
     # TẢI LÊN TÀI LIỆU MỚI (UPLOAD)
@@ -386,7 +490,7 @@ class Module04View(ttk.Frame):
             p = filedialog.askopenfilename(
                 title="Chọn tệp tài liệu (< 20 MB)",
                 filetypes=[
-                    ("Tài liệu học tập", "*.pdf;*.docx;*.doc;*.pptx;*.xlsx;*.zip;*.txt"),
+                    ("Tài liệu & Hình ảnh", "*.pdf;*.docx;*.doc;*.pptx;*.ppt;*.xlsx;*.xls;*.zip;*.rar;*.txt;*.png;*.jpg;*.jpeg"),
                     ("Tất cả tệp", "*.*"),
                 ],
             )
@@ -396,7 +500,7 @@ class Module04View(ttk.Frame):
         ttk.Button(file_box, text="Duyệt...", command=browse_file).pack(side="left")
 
         # Tiêu đề
-        ttk.Label(frm, text="Tiêu đề tài liệu (*):").pack(anchor="w", pady=(6, 2))
+        ttk.Label(frm, text="Tiêu đề tài liệu (*, tối thiểu 2 ký tự):").pack(anchor="w", pady=(6, 2))
         title_entry = ttk.Entry(frm, width=54)
         title_entry.pack(fill="x", pady=2)
 
@@ -404,22 +508,27 @@ class Module04View(ttk.Frame):
         ttk.Label(frm, text="Môn học (*):").pack(anchor="w", pady=(6, 2))
         subj_var = tk.StringVar()
         subj_cb = ttk.Combobox(frm, textvariable=subj_var, state="readonly")
-        sub_items = [f"{s['MaMonHoc']} - {s.get('TenMonHoc')}" for s in self._subjects]
+        sub_items = [f"{s.get('KyHieuMonHoc', '')} - {s.get('TenMonHoc', '')}" for s in self._subjects]
         subj_cb["values"] = sub_items
         if sub_items:
             subj_cb.current(0)
         subj_cb.pack(fill="x", pady=2)
 
         # Cộng đồng
-        ttk.Label(frm, text="Mã cộng đồng (Khoa/Lớp, mặc định 1):").pack(anchor="w", pady=(6, 2))
-        comm_entry = ttk.Entry(frm, width=15)
-        comm_entry.insert(0, "1")
-        comm_entry.pack(anchor="w", pady=2)
+        ttk.Label(frm, text="Phạm vi Cộng đồng (*):").pack(anchor="w", pady=(6, 2))
+        comm_var = tk.StringVar()
+        comm_cb = ttk.Combobox(frm, textvariable=comm_var, state="readonly")
+        comm_items = [f"{c.get('TenCongDong', '')} ({c.get('CapDo', '')})" for c in self._communities]
+        comm_cb["values"] = comm_items or ["1 - Mặc định"]
+        comm_cb.current(0)
+        comm_cb.pack(fill="x", pady=2)
 
         # Mô tả
         ttk.Label(frm, text="Mô tả nội dung:").pack(anchor="w", pady=(6, 2))
         desc_txt = tk.Text(frm, height=4, wrap="word", relief="solid", borderwidth=1)
         desc_txt.pack(fill="x", pady=2)
+
+        upload_btn_ref: dict[str, ttk.Button] = {}
 
         def do_upload():
             f_path = file_path_var.get().strip()
@@ -427,32 +536,43 @@ class Module04View(ttk.Frame):
             desc = desc_txt.get("1.0", "end").strip()
 
             if not f_path or not os.path.exists(f_path):
-                messagebox.showerror("Lỗi", "Vui lòng chọn tệp tin hợp lệ tồn tại trên máy.")
+                messagebox.showerror("Lỗi", "Vui lòng chọn tệp tin hợp lệ tồn tại trên máy.", parent=top)
                 return
 
-            if not title:
-                messagebox.showerror("Lỗi", "Vui lòng nhập tiêu đề tài liệu.")
+            if len(title) < 2:
+                messagebox.showerror("Lỗi", "Tiêu đề tài liệu phải có ít nhất 2 ký tự.", parent=top)
                 return
 
             idx = subj_cb.current()
             if idx < 0 or idx >= len(self._subjects):
-                messagebox.showerror("Lỗi", "Vui lòng chọn một môn học.")
+                messagebox.showerror("Lỗi", "Vui lòng chọn một môn học.", parent=top)
                 return
             sub_id = self._subjects[idx]["MaMonHoc"]
 
-            try:
-                comm_id = int(comm_entry.get().strip())
-            except ValueError:
-                comm_id = 1
+            c_idx = comm_cb.current()
+            comm_id = int(self._communities[c_idx]["MaCongDong"]) if (0 <= c_idx < len(self._communities)) else 1
 
             # Kiểm tra kích thước <= 20MB
             size_mb = os.path.getsize(f_path) / (1024 * 1024)
             if size_mb > 20:
-                messagebox.showerror("Lỗi kích thước", f"Tệp tin vượt quá 20 MB ({size_mb:.2f} MB). Máy chủ từ chối.")
+                messagebox.showerror("Lỗi kích thước", f"Tệp tin vượt quá 20 MB ({size_mb:.2f} MB). Máy chủ từ chối.", parent=top)
                 return
 
-            top.destroy()
+            if "btn" in upload_btn_ref:
+                upload_btn_ref["btn"].configure(state="disabled")
             self.status_var.set("Đang tải tệp lên máy chủ...")
+
+            def on_upload_ok():
+                if top.winfo_exists():
+                    top.destroy()
+                messagebox.showinfo("Thành công", "Đã tải lên tài liệu thành công!")
+                self.refresh_documents()
+
+            def on_upload_err(msg: str):
+                if top.winfo_exists() and "btn" in upload_btn_ref:
+                    upload_btn_ref["btn"].configure(state="normal")
+                messagebox.showerror("Lỗi tải lên", msg, parent=top if top.winfo_exists() else self)
+                self.status_var.set(f"Lỗi tải lên: {msg}")
 
             def upload_worker():
                 try:
@@ -471,7 +591,7 @@ class Module04View(ttk.Frame):
                     add_field("mo_ta", desc)
 
                     # Add file
-                    filename = Path(f_path).name
+                    filename = Path(f_path).name.replace('"', "_")
                     body.extend(f"--{boundary}\r\n".encode("utf-8"))
                     body.extend(f'Content-Disposition: form-data; name="file"; filename="{filename}"\r\n'.encode("utf-8"))
                     body.extend(b"Content-Type: application/octet-stream\r\n\r\n")
@@ -490,10 +610,9 @@ class Module04View(ttk.Frame):
                         },
                         method="POST",
                     )
-                    with urllib.request.urlopen(req, timeout=30) as resp:
+                    with urllib.request.urlopen(req, timeout=60) as resp:
                         json.loads(resp.read().decode("utf-8"))
-                        self._post_event(messagebox.showinfo, "Thành công", "Đã tải lên tài liệu thành công!")
-                        self._post_event(self.refresh_documents)
+                        self._post_event(on_upload_ok)
                 except urllib.error.HTTPError as err:
                     raw = err.read().decode("utf-8", errors="replace")
                     msg = raw or str(err)
@@ -503,17 +622,17 @@ class Module04View(ttk.Frame):
                             msg = str(parsed["detail"])
                     except json.JSONDecodeError:
                         pass
-                    self._post_event(messagebox.showerror, "Lỗi tải lên", msg)
-                    self._post_event(self.status_var.set, f"Lỗi tải lên: {msg}")
+                    self._post_event(on_upload_err, msg)
                 except Exception as e:
-                    self._post_event(messagebox.showerror, "Lỗi tải lên", str(e))
-                    self._post_event(self.status_var.set, f"Lỗi tải lên: {e}")
+                    self._post_event(on_upload_err, str(e))
 
             threading.Thread(target=upload_worker, daemon=True).start()
 
         btn_box = ttk.Frame(frm)
         btn_box.pack(fill="x", pady=(12, 0))
-        ttk.Button(btn_box, text="Tải lên ngay", command=do_upload).pack(side="right")
+        up_btn = ttk.Button(btn_box, text="Tải lên ngay", command=do_upload)
+        up_btn.pack(side="right")
+        upload_btn_ref["btn"] = up_btn
         ttk.Button(btn_box, text="Hủy", command=top.destroy).pack(side="right", padx=8)
 
     # =========================================================================

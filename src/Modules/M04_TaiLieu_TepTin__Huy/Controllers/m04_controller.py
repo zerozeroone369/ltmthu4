@@ -12,11 +12,11 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, UploadFile
+from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
 from fastapi.responses import FileResponse
 from pydantic import BaseModel, Field
 
-from src.Shared.middlewares.auth_middleware import verify_token
+from src.Shared.middlewares.auth_middleware import decode_and_validate_token, verify_token
 
 from ..Models import m04_model as model
 from ..Services import m04_service as service
@@ -135,9 +135,17 @@ def search_documents(
 
 
 @router.get("/documents/{document_id}")
-def get_document(document_id: int):
+def get_document(document_id: int, authorization: str = Header(default="")):
     """Xem chi tiết thông tin tài liệu kèm danh sách đánh giá nhận xét."""
-    data = service.get_document_detail(document_id)
+    uid = None
+    if authorization and authorization[:7].lower() == "bearer ":
+        tok = authorization[7:].strip()
+        if tok:
+            try:
+                uid = int(decode_and_validate_token(tok)["user_id"])
+            except Exception:
+                uid = None
+    data = service.get_document_detail(document_id, user_id=uid)
     return {"ok": True, **data}
 
 

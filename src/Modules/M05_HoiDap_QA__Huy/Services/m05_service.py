@@ -63,10 +63,9 @@ def create_question(
     if not community:
         raise HTTPException(status_code=404, detail="Cộng đồng không tồn tại hoặc đã ngừng hoạt động.")
 
-    # Chuẩn hóa thẻ từ khóa (hashtags)
+    # Chuẩn hóa thẻ từ khóa (hashtags) — đảm bảo mọi thẻ đều có tiền tố '#'
     tags = the_tu_khoa.strip()
-    if tags and not tags.startswith("#"):
-        # Tách theo dấu cách hoặc phẩy và thêm dấu #
+    if tags:
         words = [w.strip("# ") for w in tags.replace(",", " ").split() if w.strip("# ")]
         tags = " ".join(f"#{w}" for w in words)
 

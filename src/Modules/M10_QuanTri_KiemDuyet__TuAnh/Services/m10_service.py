@@ -6,6 +6,7 @@ import asyncio
 from fastapi import HTTPException
 from fastapi.concurrency import run_in_threadpool
 
+from src.Shared.middlewares.auth_middleware import revoke_user_tokens
 from src.Shared.middlewares.realtime_helper import manager
 
 from ..Models import m10_model as model
@@ -90,6 +91,9 @@ def set_user_lock_status(*, admin_id: int, target_user_id: int, trang_thai: str)
         ) from exc
     if not updated:
         raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+    if trang_thai == "BiKhoa":
+        revoke_user_tokens(target_user_id)
+        manager.disconnect_user_sync(str(target_user_id))
     action_label = "khóa" if trang_thai == "BiKhoa" else "mở khóa"
     return {
         "ok": True,
@@ -153,6 +157,8 @@ def submit_report(
     target = model.get_content_target(loai_noi_dung, id_noi_dung)
     if not target:
         raise HTTPException(status_code=404, detail="Không tìm thấy nội dung hoặc tài khoản cần báo cáo.")
+    if target.get("owner_id") is not None and int(target["owner_id"]) == int(reporter_id):
+        raise HTTPException(status_code=400, detail="Không thể tự báo cáo nội dung hoặc tài khoản của chính mình.")
 
     detail_text = chi_tiet.strip() if chi_tiet and chi_tiet.strip() else None
     report = model.create_report(reporter_id, loai_noi_dung, id_noi_dung, reason, detail_text)
@@ -181,6 +187,23 @@ def list_admin_reports(
         limit=limit,
         offset=offset,
     )
+    enriched_items = []
+    for item in data.get("items") or []:
+        row = dict(item)
+        try:
+            target = model.get_content_target(row["LoaiNoiDung"], int(row["IdNoiDung"]))
+            if target:
+                row["NoiDungGoc"] = target.get("preview") or ""
+                row["TrangThaiNoiDung"] = target.get("status") or ""
+                owner_id = target.get("owner_id")
+                if owner_id is not None:
+                    owner = model.get_user_by_id(int(owner_id))
+                    if owner:
+                        row["TenChuNoiDung"] = owner.get("HoTen") or ""
+        except Exception:
+            pass
+        enriched_items.append(row)
+    data = {**data, "items": enriched_items}
     return {"ok": True, **data}
 
 
@@ -291,6 +314,10 @@ def _moderate_report_db(
             status_code=400,
             detail="Không thể khóa Quản trị viên cuối cùng đang hoạt động trong hệ thống.",
         ) from exc
+
+    if lock_owner_id:
+        revoke_user_tokens(lock_owner_id)
+        manager.disconnect_user_sync(str(lock_owner_id))
 
     return (
         {

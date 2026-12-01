@@ -13,6 +13,17 @@ from src.Modules.M02_CongDong_5Cap__Duy.Views.m02_view import Module02View
 from src.Modules.M07_Campus__Bao.Views.m07_view import Module07View
 
 
+_ROLE_VI = {"SinhVien": "Sinh viên", "QuanTriVien": "Quản trị viên"}
+_USER_STATUS_VI = {"HoatDong": "Hoạt động", "BiKhoa": "Bị khóa"}
+_REPORT_STATUS_VI = {"ChoDuyet": "Chờ duyệt", "DaXuLy": "Đã xử lý", "TuChoi": "Từ chối"}
+_DECISION_VI = {
+    "BacBo": "Bác bỏ",
+    "AnNoiDung": "Ẩn nội dung",
+    "XoaMem": "Xóa mềm",
+    "KhoaTaiKhoan": "Khóa tài khoản",
+}
+
+
 class Module10View(ttk.Frame):
     """Màn hình Desktop Tkinter (KHÔNG phải Web) cho M10: Admin Dashboard & Kiểm duyệt."""
 
@@ -23,16 +34,19 @@ class Module10View(ttk.Frame):
         auth_token: str = "",
         get_token=None,
         get_server_url=None,
+        embedded_shell: bool = False,
     ):
         super().__init__(parent, padding=10)
         self.server_url = server_url or "http://127.0.0.1:8000"
         self.auth_token = auth_token
         self._get_token_cb = get_token
         self._get_server_url_cb = get_server_url
+        self._embedded_shell = embedded_shell
         self._users_by_id: dict[int, dict] = {}
         self._reports_by_id: dict[int, dict] = {}
         self._m02_view: Module02View | None = None
         self._m07_view: Module07View | None = None
+        self._mod_btns: dict[str, ttk.Button] = {}
 
         self._build_header()
         self._build_notebook()
@@ -57,6 +71,27 @@ class Module10View(ttk.Frame):
         if self._token():
             self.load_users()
             self.load_reports()
+            for embedded in (self._m02_view, self._m07_view):
+                if embedded is not None and hasattr(embedded, "on_session_changed"):
+                    embedded.on_session_changed()
+
+    def _set_report_detail_text(self, text: str) -> None:
+        if hasattr(self, "report_detail_txt"):
+            self.report_detail_txt.config(state="normal")
+            self.report_detail_txt.delete("1.0", tk.END)
+            self.report_detail_txt.insert("1.0", text)
+            self.report_detail_txt.config(state="disabled")
+        if hasattr(self, "report_detail_lbl"):
+            self.report_detail_lbl.config(text=text)
+
+    def _set_mod_buttons_state(self, *, enabled: bool, allow_content_action: bool = True) -> None:
+        for key, btn in self._mod_btns.items():
+            if not enabled:
+                btn.configure(state="disabled")
+            elif key in {"AnNoiDung", "XoaMem"} and not allow_content_action:
+                btn.configure(state="disabled")
+            else:
+                btn.configure(state="normal")
 
     def on_session_changed(self) -> None:
         """Refresh admin dashboard and embedded M02/M07 views when auth session changes."""
@@ -72,7 +107,8 @@ class Module10View(ttk.Frame):
             self._reports_by_id.clear()
             self.user_stats_lbl.config(text="Thống kê: --")
             self.report_stats_lbl.config(text="Thống kê đơn báo cáo: --")
-            self.report_detail_lbl.config(text="Chọn một đơn báo cáo phía trên để xem chi tiết.")
+            self._set_report_detail_text("Chọn một đơn báo cáo phía trên để xem chi tiết và nội dung gốc bị báo cáo.")
+            self._set_mod_buttons_state(enabled=False)
             self.r_note.set("")
             self._set_status("Sẵn sàng quản trị khi đăng nhập bằng tài khoản QuanTriVien.", False)
 
@@ -83,15 +119,18 @@ class Module10View(ttk.Frame):
     def _build_header(self) -> None:
         top = ttk.Frame(self)
         top.pack(fill="x", pady=(0, 6))
-        ttk.Label(
-            top,
-            text="M10: Quản trị Hệ thống & Kiểm duyệt Vi phạm (Admin Dashboard)",
-            font=("Segoe UI", 12, "bold"),
-        ).pack(side="left")
-        ttk.Button(top, text="Làm mới dữ liệu", command=self.refresh_all).pack(side="right")
-
-        self.status_lbl = ttk.Label(self, text="Sẵn sàng quản trị khi đăng nhập bằng tài khoản QuanTriVien.", foreground="#475569")
-        self.status_lbl.pack(fill="x", pady=(0, 6))
+        if not self._embedded_shell:
+            ttk.Label(
+                top,
+                text="M10: Quản trị Hệ thống & Kiểm duyệt Vi phạm (Admin Dashboard)",
+                font=("Segoe UI", 12, "bold"),
+            ).pack(side="left")
+            self.status_lbl = ttk.Label(self, text="Sẵn sàng quản trị khi đăng nhập bằng tài khoản QuanTriVien.", foreground="#475569")
+            self.status_lbl.pack(fill="x", pady=(0, 6))
+        else:
+            self.status_lbl = ttk.Label(top, text="Quản trị tài khoản & kiểm duyệt báo cáo vi phạm", foreground="#475569")
+            self.status_lbl.pack(side="left")
+        ttk.Button(top, text="🔄 Làm mới dữ liệu", command=self.refresh_all).pack(side="right")
 
     def _build_notebook(self) -> None:
         self.nb = ttk.Notebook(self)
@@ -120,7 +159,9 @@ class Module10View(ttk.Frame):
         self.u_status = tk.StringVar(value="Tất cả")
 
         ttk.Label(flt, text="Tìm kiếm:").pack(side="left")
-        ttk.Entry(flt, textvariable=self.u_search, width=24).pack(side="left", padx=(4, 10))
+        u_ent = ttk.Entry(flt, textvariable=self.u_search, width=24)
+        u_ent.pack(side="left", padx=(4, 10))
+        u_ent.bind("<Return>", lambda _e: self.load_users())
         ttk.Label(flt, text="Vai trò:").pack(side="left")
         ttk.Combobox(
             flt,
@@ -224,11 +265,18 @@ class Module10View(ttk.Frame):
         vsb.pack(side="right", fill="y")
         self.reports_tree.bind("<<TreeviewSelect>>", self._on_select_report)
 
-        detail_box = ttk.LabelFrame(self.reports_tab, text="Chi tiết & Quyết định kiểm duyệt", padding=8)
+        detail_box = ttk.LabelFrame(self.reports_tab, text="Chi tiết & Nội dung gốc bị báo cáo", padding=8)
         detail_box.pack(fill="x", pady=(8, 0))
 
-        self.report_detail_lbl = ttk.Label(detail_box, text="Chọn một đơn báo cáo phía trên để xem chi tiết.", wraplength=800)
-        self.report_detail_lbl.pack(anchor="w", pady=(0, 6))
+        self.report_detail_lbl = ttk.Label(detail_box, text="")  # compatibility ref
+        det_wrap = ttk.Frame(detail_box)
+        det_wrap.pack(fill="x", pady=(0, 6))
+        self.report_detail_txt = tk.Text(det_wrap, height=4, wrap="word", relief="solid", borderwidth=1, state="disabled")
+        det_sb = ttk.Scrollbar(det_wrap, orient="vertical", command=self.report_detail_txt.yview)
+        self.report_detail_txt.configure(yscrollcommand=det_sb.set)
+        self.report_detail_txt.pack(side="left", fill="x", expand=True)
+        det_sb.pack(side="right", fill="y")
+        self._set_report_detail_text("Chọn một đơn báo cáo phía trên để xem chi tiết và nội dung gốc bị báo cáo.")
 
         note_row = ttk.Frame(detail_box)
         note_row.pack(fill="x", pady=(0, 6))
@@ -238,10 +286,16 @@ class Module10View(ttk.Frame):
 
         btn_row = ttk.Frame(detail_box)
         btn_row.pack(fill="x")
-        ttk.Button(btn_row, text="Bác bỏ", command=lambda: self._moderate_selected_report("BacBo")).pack(side="left")
-        ttk.Button(btn_row, text="Ẩn nội dung", command=lambda: self._moderate_selected_report("AnNoiDung")).pack(side="left", padx=6)
-        ttk.Button(btn_row, text="Xóa mềm", command=lambda: self._moderate_selected_report("XoaMem")).pack(side="left")
-        ttk.Button(btn_row, text="Khóa tài khoản vi phạm", command=lambda: self._moderate_selected_report("KhoaTaiKhoan")).pack(side="left", padx=6)
+        for code, lbl, pad in (
+            ("BacBo", "Bác bỏ", 0),
+            ("AnNoiDung", "Ẩn nội dung", 6),
+            ("XoaMem", "Xóa mềm", 0),
+            ("KhoaTaiKhoan", "Khóa tài khoản vi phạm", 6),
+        ):
+            b = ttk.Button(btn_row, text=lbl, command=lambda qd=code: self._moderate_selected_report(qd))
+            b.pack(side="left", padx=pad)
+            self._mod_btns[code] = b
+        self._set_mod_buttons_state(enabled=False)
 
     def _embed_m02_m07(self) -> None:
         try:
@@ -250,6 +304,8 @@ class Module10View(ttk.Frame):
                 server_url=self._server_url(),
                 get_token=self._token,
                 get_server_url=self._server_url,
+                embedded_shell=True,
+                get_current_user=lambda: {"VaiTro": "QuanTriVien"} if self._token() else None,
             )
             self._m02_view.pack(fill="both", expand=True)
         except (tk.TclError, RuntimeError) as exc:
@@ -261,6 +317,7 @@ class Module10View(ttk.Frame):
                 server_url=self._server_url(),
                 get_token=self._token,
                 get_server_url=self._server_url,
+                embedded_shell=True,
             )
             self._m07_view.pack(fill="both", expand=True)
         except (tk.TclError, RuntimeError) as exc:
@@ -303,8 +360,8 @@ class Module10View(ttk.Frame):
                         row.get("Email") or "",
                         row.get("MaSinhVien") or "",
                         row.get("TenLop") or "-",
-                        row.get("VaiTro") or "",
-                        row.get("TrangThai") or "",
+                        _ROLE_VI.get(row.get("VaiTro") or "", row.get("VaiTro") or ""),
+                        _USER_STATUS_VI.get(row.get("TrangThai") or "", row.get("TrangThai") or ""),
                     ),
                 )
             st = data.get("stats") or {}
@@ -401,8 +458,8 @@ class Module10View(ttk.Frame):
                         row.get("IdNoiDung") or "",
                         row.get("TenNguoiBaoCao") or "",
                         row.get("LyDo") or "",
-                        row.get("TrangThai") or "",
-                        row.get("QuyetDinh") or "-",
+                        _REPORT_STATUS_VI.get(row.get("TrangThai") or "", row.get("TrangThai") or ""),
+                        _DECISION_VI.get(row.get("QuyetDinh") or "", row.get("QuyetDinh") or "-"),
                     ),
                 )
             st = data.get("stats") or {}
@@ -420,14 +477,21 @@ class Module10View(ttk.Frame):
         rep = self._reports_by_id.get(int(sel[0]))
         if not rep:
             return
+        owner_info = f" | Chủ nội dung: {rep.get('TenChuNoiDung')}" if rep.get("TenChuNoiDung") else ""
+        origin_preview = (rep.get("NoiDungGoc") or "").strip()
+        preview_line = f"\nNội dung gốc bị báo cáo: {origin_preview}" if origin_preview else ""
         detail = (
-            f"Báo cáo #{rep['MaBaoCao']} • {rep['LoaiNoiDung']} #{rep['IdNoiDung']} | "
-            f"Người gửi: {rep.get('TenNguoiBaoCao')} | Trạng thái: {rep.get('TrangThai')}\n"
-            f"Chi tiết: {rep.get('ChiTiet') or '(Không có)'} | "
+            f"Báo cáo #{rep['MaBaoCao']} • {rep['LoaiNoiDung']} #{rep['IdNoiDung']}{owner_info} | "
+            f"Người gửi: {rep.get('TenNguoiBaoCao')} | Trạng thái: {_REPORT_STATUS_VI.get(rep.get('TrangThai') or '', rep.get('TrangThai'))}\n"
+            f"Lý do: {rep.get('LyDo') or ''} | Chi tiết: {rep.get('ChiTiet') or '(Không có)'} | "
             f"Admin xử lý: {rep.get('TenAdminXuLy') or '(Chưa xử lý)'}"
+            f"{preview_line}"
         )
-        self.report_detail_lbl.config(text=detail)
+        self._set_report_detail_text(detail)
         self.r_note.set(rep.get("GhiChuXuLy") or "")
+        is_pending = rep.get("TrangThai") == "ChoDuyet"
+        allow_content = rep.get("LoaiNoiDung") not in {"NguoiDung", "CauTraLoi"}
+        self._set_mod_buttons_state(enabled=is_pending, allow_content_action=allow_content)
 
     def _moderate_selected_report(self, quyet_dinh: str) -> None:
         sel = self.reports_tree.selection()

@@ -116,7 +116,7 @@ def create_message(
                 FROM "NhomHoc" g
                 JOIN "ThanhVienNhom" m ON m."MaNhomHoc" = g."MaNhomHoc"
                 WHERE g."MaNhomHoc" = %s
-                  AND g."TrangThai" <> 'DaDong'
+                  AND g."TrangThai" NOT IN ('DaDong', 'BiAn', 'DaXoa')
                   AND m."MaNguoiDung" = %s
                   AND m."TrangThai" = 'DaThamGia'
                 """,
