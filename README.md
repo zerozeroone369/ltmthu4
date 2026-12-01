@@ -37,7 +37,7 @@ Hệ thống mạng xã hội học thuật và đời sống sinh viên cho mô
 
 ### Công nghệ sử dụng
 - **Ngôn ngữ:** Python 3.11+ (`PYTHON_VERSION: 3.11.9` trên Render).
-- **Desktop Client:** `tkinter` / `ttk` (Python standard library), `src/Shared/client_api.py`, `websockets>=13.1`, `python-dotenv>=1.0.1`.
+- **Desktop Client:** `tkinter` / `ttk` + `customtkinter>=5.2.2`, `src/Shared/client_api.py`, `websockets>=13.1`, `python-dotenv>=1.0.1`.
 - **Network Server:** `fastapi>=0.115.0`, `uvicorn[standard]>=0.32.0`, `python-multipart>=0.0.12`, `PyJWT>=2.9.0`, `passlib[bcrypt]>=1.7.4`, `websockets>=13.1`.
 - **Cơ sở dữ liệu:** PostgreSQL (`psycopg[binary]>=3.2.0`) với **18 bảng** và **37 khóa ngoại (FK)**.
 - **Cloud Hosting:** Render (`render.yaml`) tại `https://ltmthu4.onrender.com`.
@@ -169,7 +169,14 @@ Các endpoint kiểm tra nhanh khi Server đang chạy:
   ```powershell
   .\.venv\Scripts\python.exe client_app.py
   ```
-- Trên thanh trên cùng của cửa sổ Desktop Client, nhập `http://127.0.0.1:8000` (nếu test local) hoặc `https://ltmthu4.onrender.com` (nếu nối Cloud Render) rồi bấm **Kiểm tra kết nối Server**.
+- Trên màn hình đăng nhập, chọn cổng **Sinh viên** hoặc **Quản trị viên** (có thể bấm **Cấu hình máy chủ** để chuyển giữa `https://ltmthu4.onrender.com` và `http://127.0.0.1:8000`).
+
+### Tài khoản Quản trị viên (Admin) kiểm thử mặc định
+Khi khởi chạy `server.py` (trên Render hoặc local có `DATABASE_URL`) hoặc chạy script `database/02_seed_5_cap_truong.sql`, hệ thống tự động đảm bảo tồn tại tài khoản quản trị mặc định (nếu email chưa có trong DB):
+- **Email:** `admin@studentlife.edu.vn`
+- **Mật khẩu:** `Admin@123`
+- **Vai trò:** `QuanTriVien` *(đăng nhập tại cổng **Quản trị viên** trên màn hình đăng nhập)*
+- *(Có thể tùy chỉnh bằng các biến môi trường `BOOTSTRAP_ADMIN_EMAIL`, `BOOTSTRAP_ADMIN_PASSWORD`, `BOOTSTRAP_ADMIN_NAME` hoặc tắt tự tạo bằng `BOOTSTRAP_ADMIN_DISABLED=1`.)*
 
 ---
 
