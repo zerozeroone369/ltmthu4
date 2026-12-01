@@ -32,6 +32,7 @@ JWT_EXPIRE_MINUTES = _parse_expire_minutes(os.getenv("JWT_EXPIRE_MINUTES"))
 
 _REVOKED_LOCK = Lock()
 _REVOKED_TOKENS: dict[str, float] = {}
+_USER_TOKEN_GENERATION: dict[int, int] = {}
 
 
 def is_production_mode() -> bool:
@@ -69,21 +70,37 @@ def revoke_token(payload: dict) -> None:
         _REVOKED_TOKENS[str(jti)] = exp_ts
 
 
+def revoke_user_tokens(user_id: int) -> None:
+    """Invalidate all previously issued tokens for a user (password change / reset / lock)."""
+    with _REVOKED_LOCK:
+        _USER_TOKEN_GENERATION[int(user_id)] = _USER_TOKEN_GENERATION.get(int(user_id), 0) + 1
+
+
 def is_token_revoked(payload: dict) -> bool:
-    """Check whether the given token payload has been revoked via logout."""
+    """Check whether the given token payload has been revoked via logout or password/lock update."""
     jti = payload.get("jti")
-    if not jti:
-        return False
     now_ts = datetime.now(UTC).timestamp()
     with _REVOKED_LOCK:
         _prune_revoked_locked(now_ts)
-        return str(jti) in _REVOKED_TOKENS
+        if jti and str(jti) in _REVOKED_TOKENS:
+            return True
+        sub = payload.get("sub")
+        if sub is not None:
+            try:
+                uid = int(sub)
+                min_gen = _USER_TOKEN_GENERATION.get(uid, 0)
+                if min_gen > int(payload.get("tver", 0)):
+                    return True
+            except (TypeError, ValueError):
+                pass
+        return False
 
 
 def clear_revoked_tokens() -> None:
     """Clear in-memory revoked token cache (used in tests)."""
     with _REVOKED_LOCK:
         _REVOKED_TOKENS.clear()
+        _USER_TOKEN_GENERATION.clear()
 
 
 def create_access_token(
@@ -96,11 +113,14 @@ def create_access_token(
     ttl_minutes = expires_minutes if expires_minutes is not None else JWT_EXPIRE_MINUTES
     now = datetime.now(UTC)
     exp = now + timedelta(minutes=ttl_minutes)
+    with _REVOKED_LOCK:
+        token_gen = _USER_TOKEN_GENERATION.get(int(user_id), 0)
     payload = {
         "sub": str(user_id),
         "email": email,
         "role": role,
         "jti": uuid.uuid4().hex,
+        "tver": token_gen,
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }

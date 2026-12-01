@@ -12,7 +12,12 @@ from email.message import EmailMessage
 from fastapi import HTTPException
 from passlib.context import CryptContext
 
-from src.Shared.middlewares.auth_middleware import create_access_token, revoke_token
+from src.Shared.middlewares.auth_middleware import (
+    create_access_token,
+    revoke_token,
+    revoke_user_tokens,
+)
+from src.Shared.middlewares.realtime_helper import manager
 
 from ..Models import m01_model as model
 
@@ -204,6 +209,8 @@ def change_password(*, user_id: int, old_password: str, new_password: str) -> di
 
     new_hash = hash_password(new_password)
     model.update_password_hash(user_id, new_hash)
+    revoke_user_tokens(user_id)
+    manager.disconnect_user_sync(str(user_id))
     return {"ok": True, "message": "Đổi mật khẩu thành công."}
 
 
@@ -294,6 +301,8 @@ def reset_password_with_otp(*, email: str, otp: str, new_password: str) -> dict:
 
     new_hash = hash_password(new_password)
     model.reset_password_with_otp(user["MaNguoiDung"], new_hash)
+    revoke_user_tokens(int(user["MaNguoiDung"]))
+    manager.disconnect_user_sync(str(user["MaNguoiDung"]))
     return {"ok": True, "message": "Đặt lại mật khẩu thành công. Bạn có thể đăng nhập bằng mật khẩu mới."}
 
 

@@ -11,10 +11,10 @@ from __future__ import annotations
 
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi import APIRouter, Depends, Header, HTTPException, Query
 from pydantic import BaseModel, Field
 
-from src.Shared.middlewares.auth_middleware import verify_token
+from src.Shared.middlewares.auth_middleware import decode_and_validate_token, verify_token
 
 from ..Models import m05_model as model
 from ..Services import m05_service as service
@@ -97,9 +97,18 @@ def create_question(payload: QuestionCreateRequest, current_user: CurrentUser):
 def get_question_detail(
     question_id: int,
     user_id: int | None = Query(default=None),
+    authorization: str = Header(default=""),
 ):
     """Xem chi tiết câu hỏi kèm danh sách câu trả lời (sắp xếp ưu tiên đáp án đúng & upvote)."""
-    data = service.get_question_detail(question_id, current_user_id=user_id)
+    resolved_uid = user_id
+    if authorization and authorization[:7].lower() == "bearer ":
+        tok = authorization[7:].strip()
+        if tok:
+            try:
+                resolved_uid = int(decode_and_validate_token(tok)["user_id"])
+            except Exception:
+                pass
+    data = service.get_question_detail(question_id, current_user_id=resolved_uid)
     return {"ok": True, **data}
 
 

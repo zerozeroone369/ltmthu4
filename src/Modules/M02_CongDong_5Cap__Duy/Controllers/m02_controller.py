@@ -122,6 +122,7 @@ def admin_update_community(
         ma_cong_dong_cha=payload.ma_cong_dong_cha,
         ma_cong_dong_cha_provided="ma_cong_dong_cha" in payload.model_fields_set,
         nam_bat_dau=payload.nam_bat_dau,
+        nam_bat_dau_provided="nam_bat_dau" in payload.model_fields_set,
         trang_thai=payload.trang_thai,
     )
 

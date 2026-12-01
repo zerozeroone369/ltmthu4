@@ -39,12 +39,14 @@ class Module07View(ttk.Frame):
         auth_token: str = "",
         get_token=None,
         get_server_url=None,
+        embedded_shell: bool = False,
     ):
         super().__init__(parent, padding=10)
         self.server_url = server_url or "http://127.0.0.1:8000"
         self.auth_token = auth_token
         self._get_token_cb = get_token
         self._get_server_url_cb = get_server_url
+        self._embedded_shell = embedded_shell
 
         self._communities: list[dict] = []
         self._student_news: dict[int, dict] = {}
@@ -88,9 +90,10 @@ class Module07View(ttk.Frame):
         self._build_nav_bar()
         self._build_pages()
 
-        self.show_section("admin" if self._is_embedded_in_admin() else "student")
+        self.show_section("admin" if (self._is_embedded_in_admin() and self._token()) else "student")
         self._apply_permission_visibility()
-        self.after(200, self.load_initial_data)
+        if not self._embedded_shell:
+            self.after(200, self.load_initial_data)
 
     def _has_external_token_provider(self) -> bool:
         if self._get_token_cb or self.auth_token:
@@ -141,6 +144,21 @@ class Module07View(ttk.Frame):
 
     def on_session_changed(self) -> None:
         """Refresh Campus news and role/category permissions after login or logout."""
+        if not self._token():
+            self._close_create_dialog()
+            if self._perm_dialog is not None and self._perm_dialog.winfo_exists():
+                self._perm_dialog.destroy()
+            self._perm_dialog = None
+            self._perm_users.clear()
+            self._editing_news_id = None
+            self._selected_admin_id = None
+            self.admin_preview_text.config(state="normal")
+            self.admin_preview_text.delete("1.0", tk.END)
+            self.admin_preview_text.config(state="disabled")
+            self.load_my_permissions()
+            self.show_section("student")
+            return
+        self.load_meta()
         self.load_student_news(reset_page=True)
         self.load_my_permissions()
 
@@ -414,6 +432,7 @@ class Module07View(ttk.Frame):
         self.admin_tree.bind("<<TreeviewSelect>>", self._on_select_admin_news)
         self.admin_tree.bind("<Double-1>", lambda _e: self.open_edit_news_dialog())
         self.admin_tree.bind("<Button-3>", self._on_right_click_admin)
+        self.admin_tree.bind("<Button-2>", self._on_right_click_admin)
 
         preview_box = ttk.LabelFrame(self.admin_page, text="Nội dung chi tiết", padding=6)
         preview_box.pack(fill="x")
@@ -575,8 +594,7 @@ class Module07View(ttk.Frame):
             self.dlg_cat_var.set(label_from_code(CAMPUS_CATEGORY_LABELS, edit_row.get("DanhMuc"), cat_options[0]))
             self.dlg_status_var.set(label_from_code(CAMPUS_STATUS_LABELS, edit_row.get("TrangThai"), "Công bố"))
             exp = str(edit_row.get("NgayHetHan") or "")[:10]
-            if exp:
-                self.dlg_exp_var.set(exp)
+            self.dlg_exp_var.set(exp if exp else "")
             self.dlg_body_text.insert("1.0", edit_row.get("NoiDung") or "")
         else:
             self.dlg_title_var.set("")

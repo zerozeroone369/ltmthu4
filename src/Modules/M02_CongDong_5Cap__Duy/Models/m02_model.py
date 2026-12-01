@@ -120,6 +120,7 @@ def get_community_chain(community_id: int) -> list[dict]:
 
 def get_descendant_ids(community_id: int, include_inactive: bool = False) -> list[int]:
     """Return IDs of community_id and all nested descendant units."""
+    root_filter = "" if include_inactive else "AND \"TrangThai\" = 'DangHoatDong'"
     status_filter = "" if include_inactive else "WHERE c.\"TrangThai\" = 'DangHoatDong'"
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -127,7 +128,7 @@ def get_descendant_ids(community_id: int, include_inactive: bool = False) -> lis
             WITH RECURSIVE sub AS (
                 SELECT "MaCongDong", "TrangThai"
                 FROM "CongDong"
-                WHERE "MaCongDong" = %s
+                WHERE "MaCongDong" = %s {root_filter}
                 UNION ALL
                 SELECT c."MaCongDong", c."TrangThai"
                 FROM "CongDong" c

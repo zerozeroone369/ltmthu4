@@ -10,14 +10,18 @@ Cung cấp:
 import asyncio
 from contextlib import asynccontextmanager
 import json
+import logging
+import os
 
 from dotenv import load_dotenv
 from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.responses import HTMLResponse
 
-from src.Shared.config.db import check_db_health
+from src.Shared.config.db import check_db_health, get_database_url
 from src.Shared.middlewares.auth_middleware import decode_and_validate_token
 from src.Shared.middlewares.realtime_helper import manager
+
+logger = logging.getLogger(__name__)
 
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Controllers.m01_controller import router as m01_router
 from src.Modules.M02_CongDong_5Cap__Duy.Controllers.m02_controller import router as m02_router
@@ -36,9 +40,40 @@ from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Controllers.m10_controller import 
 load_dotenv()
 
 
+def _bootstrap_admin_if_configured() -> None:
+    """Optionally create an initial QuanTriVien account from env vars on fresh DB deploys."""
+    email = os.getenv("BOOTSTRAP_ADMIN_EMAIL", "").strip().lower()
+    password = os.getenv("BOOTSTRAP_ADMIN_PASSWORD", "").strip()
+    full_name = os.getenv("BOOTSTRAP_ADMIN_NAME", "Quản trị viên Hệ thống").strip() or "Quản trị viên Hệ thống"
+    if not email or not password or not get_database_url():
+        return
+    try:
+        from src.Modules.M01_Auth_TaiKhoan__TuAnh.Models import m01_model
+        from src.Modules.M01_Auth_TaiKhoan__TuAnh.Services.m01_service import hash_password
+
+        if m01_model.get_user_by_email(email):
+            return
+        m01_model.create_user(
+            {
+                "MaLop": None,
+                "VaiTro": "QuanTriVien",
+                "MaSinhVien": None,
+                "Email": email,
+                "MatKhauHash": hash_password(password),
+                "HoTen": full_name,
+                "SoDienThoai": None,
+                "GioiThieu": "Tài khoản quản trị khởi tạo tự động từ biến môi trường.",
+            }
+        )
+        logger.info("Bootstrapped initial QuanTriVien account for %s", email)
+    except Exception as exc:
+        logger.warning("Admin bootstrap skipped: %s", exc)
+
+
 @asynccontextmanager
 async def lifespan(_app: FastAPI):
     manager.set_event_loop(asyncio.get_running_loop())
+    _bootstrap_admin_if_configured()
     yield
 
 
@@ -100,7 +135,21 @@ async def websocket_endpoint(websocket: WebSocket):
     try:
         await _send_ws_json(websocket, {"event": "connected", "payload": {"user_id": user_id}})
         while True:
-            data = await websocket.receive_json()
+            try:
+                data = await websocket.receive_json()
+            except WebSocketDisconnect:
+                break
+            except ValueError:
+                await _send_ws_json(websocket, {"event": "error", "payload": {"detail": "Dữ liệu WebSocket JSON không hợp lệ."}})
+                continue
+
+            try:
+                decode_and_validate_token(token)
+            except HTTPException as exc:
+                await _send_ws_json(websocket, {"event": "error", "payload": {"detail": exc.detail}})
+                await websocket.close(code=4003)
+                break
+
             try:
                 msg = await handle_websocket_message(user_id, data)
                 await _send_ws_json(websocket, {"event": "ack", "payload": msg})
@@ -108,8 +157,8 @@ async def websocket_endpoint(websocket: WebSocket):
                 await _send_ws_json(websocket, {"event": "error", "payload": {"detail": exc.detail}})
     except WebSocketDisconnect:
         pass
-    except Exception:
-        pass
+    except Exception as exc:
+        logger.debug("WebSocket session ended for user %s: %s", user_id, exc)
     finally:
         manager.disconnect(str(user_id), websocket)
 

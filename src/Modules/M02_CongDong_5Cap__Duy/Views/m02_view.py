@@ -36,8 +36,12 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         auth_token: str = "",
         get_token=None,
         get_server_url=None,
+        embedded_shell: bool = False,
+        get_current_user=None,
     ):
         super().__init__(parent, padding=10)
+        self._embedded_shell = embedded_shell
+        self._get_current_user = get_current_user
         self._init_session_binding(
             server_url=server_url,
             auth_token=auth_token,
@@ -52,31 +56,57 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
 
         self._build_header()
         self._build_notebook()
-        self.after(200, self.refresh_browser)
+        if not self._embedded_shell:
+            self.after(200, self.refresh_browser)
 
     def _build_header(self) -> None:
         hdr = ttk.Frame(self)
         hdr.pack(fill="x", pady=(0, 6))
 
-        left = ttk.Frame(hdr)
-        left.pack(side="left", fill="x", expand=True)
-        ttk.Label(
-            left,
-            text="M2: Cây Cộng đồng 5 Cấp (Trường → Khoa → Ngành → Khóa → Lớp)",
-            font=("Segoe UI", 12, "bold"),
-        ).pack(anchor="w")
-        ttk.Label(
-            left,
-            text="Phụ trách: Duy • Dữ liệu thống nhất 1 bảng CongDong tự tham chiếu MaCongDongCha",
-            foreground="#2563eb",
-        ).pack(anchor="w")
+        if not self._embedded_shell:
+            left = ttk.Frame(hdr)
+            left.pack(side="left", fill="x", expand=True)
+            ttk.Label(
+                left,
+                text="M2: Cây Cộng đồng 5 Cấp (Trường → Khoa → Ngành → Khóa → Lớp)",
+                font=("Segoe UI", 12, "bold"),
+            ).pack(anchor="w")
+            ttk.Label(
+                left,
+                text="Phụ trách: Duy • Dữ liệu thống nhất 1 bảng CongDong tự tham chiếu MaCongDongCha",
+                foreground="#2563eb",
+            ).pack(anchor="w")
+        else:
+            self.status_lbl = ttk.Label(hdr, text="Cây phân cấp Trường → Khoa → Ngành → Khóa → Lớp", foreground="#475569")
+            self.status_lbl.pack(side="left")
 
         right = ttk.Frame(hdr)
         right.pack(side="right")
-        ttk.Button(right, text="Tải lại Cây 5 cấp", command=self.refresh_browser).pack(side="left")
+        ttk.Button(right, text="🔄 Tải lại Cây 5 cấp", command=self.refresh_browser).pack(side="left")
 
-        self.status_lbl = ttk.Label(self, text="Sẵn sàng kết nối API /api/m02.", foreground="#475569")
-        self.status_lbl.pack(fill="x", pady=(0, 6))
+        if not self._embedded_shell:
+            self.status_lbl = ttk.Label(self, text="Sẵn sàng kết nối API /api/m02.", foreground="#475569")
+            self.status_lbl.pack(fill="x", pady=(0, 6))
+
+    def on_session_changed(self) -> None:
+        """Sync admin tab visibility and refresh/clear data cleanly on login/logout."""
+        tok = self._token()
+        user = self._get_current_user() if callable(self._get_current_user) else None
+        is_admin = isinstance(user, dict) and user.get("VaiTro") == "QuanTriVien"
+        if self._embedded_shell:
+            try:
+                self.notebook.tab(self.admin_tab, state="normal" if (tok and is_admin) else "hidden")
+            except tk.TclError:
+                pass
+        if not tok:
+            for iid in self.admin_tree.get_children():
+                self.admin_tree.delete(iid)
+            self._clear_form()
+            self._set_status("Đã đăng xuất.", False)
+            return
+        self.refresh_browser()
+        if is_admin:
+            self.load_admin_list()
 
     def _build_notebook(self) -> None:
         self.notebook = ttk.Notebook(self)
@@ -162,28 +192,36 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
 
         ttk.Label(top_bar, text="Từ khóa:").pack(side="left")
         self.f_search = tk.StringVar()
-        ttk.Entry(top_bar, textvariable=self.f_search, width=20).pack(side="left", padx=(4, 10))
+        f_search_entry = ttk.Entry(top_bar, textvariable=self.f_search, width=22)
+        f_search_entry.pack(side="left", padx=(4, 10))
+        f_search_entry.bind("<Return>", lambda _e: self.load_admin_list())
 
-        ttk.Label(top_bar, text="Token Admin (nếu chạy lẻ):").pack(side="left")
         self.manual_token_var = tk.StringVar()
-        ttk.Entry(top_bar, textvariable=self.manual_token_var, width=18, show="*").pack(side="left", padx=(4, 8))
+        if not self._embedded_shell:
+            ttk.Label(top_bar, text="Token Admin (nếu chạy lẻ):").pack(side="left")
+            ttk.Entry(top_bar, textvariable=self.manual_token_var, width=18, show="*").pack(side="left", padx=(4, 8))
         ttk.Button(top_bar, text="Tải danh sách Admin", command=self.load_admin_list).pack(side="left")
 
+        admin_tree_wrap = ttk.Frame(self.admin_tab)
+        admin_tree_wrap.pack(fill="both", expand=True, pady=(0, 8))
         cols = ("id", "cap_do", "ky_hieu", "ten", "cha", "nam", "trang_thai")
-        self.admin_tree = ttk.Treeview(self.admin_tab, columns=cols, show="headings", height=7)
+        self.admin_tree = ttk.Treeview(admin_tree_wrap, columns=cols, show="headings", height=7)
         headings = [
             ("id", "Mã", 50),
-            ("cap_do", "Cấp độ", 85),
+            ("cap_do", "Cấp độ", 95),
             ("ky_hieu", "Ký hiệu", 95),
-            ("ten", "Tên Cộng đồng", 230),
+            ("ten", "Tên Cộng đồng", 240),
             ("cha", "Mã Cha", 65),
             ("nam", "Năm", 55),
-            ("trang_thai", "Trạng thái", 110),
+            ("trang_thai", "Trạng thái", 125),
         ]
         for key, title, width in headings:
             self.admin_tree.heading(key, text=title)
             self.admin_tree.column(key, width=width)
-        self.admin_tree.pack(fill="both", expand=True, pady=(0, 8))
+        sb_adm = ttk.Scrollbar(admin_tree_wrap, orient="vertical", command=self.admin_tree.yview)
+        self.admin_tree.configure(yscrollcommand=sb_adm.set)
+        self.admin_tree.pack(side="left", fill="both", expand=True)
+        sb_adm.pack(side="right", fill="y")
         self.admin_tree.bind("<<TreeviewSelect>>", self._on_admin_row_select)
 
         form = ttk.LabelFrame(self.admin_tab, text="Thêm mới / Chỉnh sửa đơn vị Cộng đồng", padding=8)
@@ -202,15 +240,15 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         ttk.Label(form, textvariable=self.edit_id_var, foreground="#2563eb").grid(row=0, column=1, sticky="w", pady=3)
 
         ttk.Label(form, text="Cấp độ:").grid(row=0, column=2, sticky="w", padx=(12, 4), pady=3)
-        level_cb = ttk.Combobox(
+        self.level_cb = ttk.Combobox(
             form,
             textvariable=self.form_level,
             values=[c for c, _ in _LEVELS],
             state="readonly",
             width=14,
         )
-        level_cb.grid(row=0, column=3, sticky="w", pady=3)
-        level_cb.bind("<<ComboboxSelected>>", lambda _e: self._sync_parent_choices())
+        self.level_cb.grid(row=0, column=3, sticky="w", pady=3)
+        self.level_cb.bind("<<ComboboxSelected>>", lambda _e: self._sync_parent_choices())
 
         ttk.Label(form, text="Đơn vị cha:").grid(row=1, column=0, sticky="w", pady=3)
         self.parent_cb = ttk.Combobox(form, textvariable=self.form_parent, state="readonly", width=36)
@@ -320,7 +358,6 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
                 return
             for root_iid in self.tree_view.get_children():
                 self.tree_view.delete(root_iid)
-            self._all_items_by_id.clear()
             for item in data.get("items", []):
                 self._all_items_by_id[int(item["MaCongDong"])] = item
             self._insert_tree_nodes("", data.get("tree", []))
@@ -341,7 +378,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
                     _LEVEL_LABEL.get(node.get("CapDo", ""), node.get("CapDo", "")),
                     node.get("KyHieu") or "-",
                     node.get("NamBatDau") or "-",
-                    node.get("TrangThai") or "",
+                    "Đang hoạt động" if node.get("TrangThai") == "DangHoatDong" else "Tạm ngưng",
                 ),
             )
             self._insert_tree_nodes(iid, node.get("children", []))
@@ -381,12 +418,12 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
                     iid=str(cid),
                     values=(
                         cid,
-                        item.get("CapDo") or "",
+                        _LEVEL_LABEL.get(item.get("CapDo", ""), item.get("CapDo") or ""),
                         item.get("KyHieu") or "-",
                         item.get("TenCongDong") or "",
                         item.get("MaCongDongCha") or "-",
                         item.get("NamBatDau") or "-",
-                        item.get("TrangThai") or "",
+                        "Đang hoạt động" if item.get("TrangThai") == "DangHoatDong" else "Tạm ngưng",
                     ),
                 )
             self._sync_parent_choices()
@@ -412,7 +449,11 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             if preserve_parent_id is not None
             else (self._editing_parent_id if self.edit_id_var.get().strip() else None)
         )
-        candidates = [it for it in self._all_items_by_id.values() if it.get("CapDo") == expected]
+        candidates = [
+            it
+            for it in self._all_items_by_id.values()
+            if it.get("CapDo") == expected and it.get("TrangThai", "DangHoatDong") == "DangHoatDong"
+        ]
         if target_parent is not None and not any(int(c["MaCongDong"]) == int(target_parent) for c in candidates):
             candidates = [
                 {
@@ -453,6 +494,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             return
         self.edit_id_var.set(str(item["MaCongDong"]))
         self.form_level.set(item.get("CapDo", "Lop"))
+        self.level_cb.configure(state="disabled")
         parent_id = item.get("MaCongDongCha")
         self._editing_parent_id = int(parent_id) if parent_id is not None else None
         self._sync_parent_choices(preserve_parent_id=self._editing_parent_id)
@@ -464,6 +506,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
     def _clear_form(self) -> None:
         self.edit_id_var.set("")
         self._editing_parent_id = None
+        self.level_cb.configure(state="readonly")
         self.form_code.set("")
         self.form_name.set("")
         self.form_year.set("")

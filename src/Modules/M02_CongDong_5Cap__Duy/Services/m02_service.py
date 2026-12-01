@@ -203,6 +203,7 @@ def admin_update_community(
     ma_cong_dong_cha: int | None = None,
     ma_cong_dong_cha_provided: bool = False,
     nam_bat_dau: int | None = None,
+    nam_bat_dau_provided: bool = False,
     trang_thai: str | None = None,
 ) -> dict:
     existing = model.get_community_by_id(community_id)
@@ -235,6 +236,8 @@ def admin_update_community(
         if nam_bat_dau < 1950 or nam_bat_dau > 2100:
             raise HTTPException(status_code=400, detail="Năm bắt đầu phải nằm trong khoảng 1950–2100.")
         fields["NamBatDau"] = nam_bat_dau if cap_do == "KhoaHoc" else None
+    elif nam_bat_dau_provided:
+        fields["NamBatDau"] = None
 
     if trang_thai is not None:
         if trang_thai not in VALID_STATUSES:

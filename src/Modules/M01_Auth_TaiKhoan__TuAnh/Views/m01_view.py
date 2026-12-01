@@ -151,12 +151,16 @@ class Module01View(ttk.Frame):
         on_auth_success=None,
         get_server_url=None,
         on_logout=None,
+        embedded_shell: bool = False,
+        on_profile_updated=None,
     ):
         super().__init__(parent, padding=12)
         self.server_url = server_url or "http://127.0.0.1:8000"
         self.on_auth_success = on_auth_success
         self._get_server_url_cb = get_server_url
         self.on_logout = on_logout
+        self._embedded_shell = embedded_shell
+        self._on_profile_updated = on_profile_updated
         self.access_token: str = ""
         self.current_user: dict | None = None
         self._admin_view = None
@@ -191,7 +195,8 @@ class Module01View(ttk.Frame):
 
     def _build_header(self) -> None:
         hdr = ttk.Frame(self)
-        hdr.pack(fill="x", pady=(0, 8))
+        if not self._embedded_shell:
+            hdr.pack(fill="x", pady=(0, 8))
 
         title_box = ttk.Frame(hdr)
         title_box.pack(side="left", fill="x", expand=True)
@@ -227,8 +232,8 @@ class Module01View(ttk.Frame):
         self.notebook.add(self.login_tab, text="Đăng nhập")
         self.notebook.add(self.register_tab, text="Đăng ký")
         self.notebook.add(self.forgot_tab, text="Quên mật khẩu (OTP)")
-        self.notebook.add(self.profile_tab, text="Hồ sơ & Riêng tư")
-        self.notebook.add(self.password_tab, text="Đổi mật khẩu")
+        self.notebook.add(self.profile_tab, text="👤 Hồ sơ & Riêng tư")
+        self.notebook.add(self.password_tab, text="🔐 Đổi mật khẩu")
         self.notebook.add(self.admin_tab, text="Quản trị Admin (M10)")
 
         self._build_login_tab()
@@ -236,7 +241,11 @@ class Module01View(ttk.Frame):
         self._build_forgot_tab()
         self._build_profile_tab()
         self._build_password_tab()
-        self._build_admin_tab()
+        if not self._embedded_shell:
+            self._build_admin_tab()
+        else:
+            for hidden_tab in (self.login_tab, self.register_tab, self.forgot_tab, self.admin_tab):
+                self.notebook.tab(hidden_tab, state="hidden")
         self._refresh_session_ui()
 
     def _build_login_tab(self) -> None:
@@ -302,7 +311,8 @@ class Module01View(ttk.Frame):
         ttk.Button(btns, text="Tải danh sách Trường/Lớp", command=lambda: self.reg_cascade.load_roots()).pack(side="left")
         ttk.Button(btns, text="Đăng ký tài khoản", command=self._handle_register).pack(side="left", padx=10)
 
-        self.after(250, self.reg_cascade.load_roots)
+        if not self._embedded_shell:
+            self.after(250, self.reg_cascade.load_roots)
 
     def _build_forgot_tab(self) -> None:
         step1 = ttk.LabelFrame(self.forgot_tab, text="Bước 1: Yêu cầu mã OTP 6 số", padding=12)
@@ -384,6 +394,8 @@ class Module01View(ttk.Frame):
         self.cp_old = tk.StringVar()
         self.cp_new = tk.StringVar()
         self.cp_new2 = tk.StringVar()
+        self.cp_show_pw = tk.BooleanVar(value=False)
+        self._cp_entries: list[ttk.Entry] = []
 
         for idx, (lbl, var) in enumerate(
             [
@@ -393,10 +405,20 @@ class Module01View(ttk.Frame):
             ]
         ):
             ttk.Label(box, text=lbl).grid(row=idx, column=0, sticky="w", pady=5)
-            ttk.Entry(box, textvariable=var, width=36, show="*").grid(row=idx, column=1, sticky="w", padx=8, pady=5)
+            ent = ttk.Entry(box, textvariable=var, width=36, show="*")
+            ent.grid(row=idx, column=1, sticky="w", padx=8, pady=5)
+            self._cp_entries.append(ent)
 
+        def _toggle_cp_pw() -> None:
+            mask = "" if self.cp_show_pw.get() else "*"
+            for e in self._cp_entries:
+                e.configure(show=mask)
+
+        ttk.Checkbutton(box, text="Hiện mật khẩu", variable=self.cp_show_pw, command=_toggle_cp_pw).grid(
+            row=3, column=1, sticky="w", padx=8, pady=(2, 4)
+        )
         ttk.Button(box, text="Cập nhật mật khẩu", command=self._handle_change_password).grid(
-            row=3, column=1, sticky="w", padx=8, pady=(8, 2)
+            row=4, column=1, sticky="w", padx=8, pady=(6, 2)
         )
 
     def _build_admin_tab(self) -> None:
@@ -413,6 +435,9 @@ class Module01View(ttk.Frame):
                 anchor="w", padx=12, pady=12
             )
 
+    def on_session_changed(self) -> None:
+        self._refresh_session_ui()
+
     def _refresh_session_ui(self) -> None:
         logged_in = bool(self.access_token and self.current_user)
         if logged_in and self.current_user:
@@ -425,9 +450,13 @@ class Module01View(ttk.Frame):
             self.logout_btn.config(state="normal")
             self.notebook.tab(self.profile_tab, state="normal")
             self.notebook.tab(self.password_tab, state="normal")
-            self.notebook.tab(self.admin_tab, state="normal" if role == "QuanTriVien" else "hidden")
+            if self._embedded_shell:
+                self.notebook.tab(self.admin_tab, state="hidden")
+                self.notebook.select(self.profile_tab)
+            else:
+                self.notebook.tab(self.admin_tab, state="normal" if role == "QuanTriVien" else "hidden")
             self._populate_profile(u)
-            if role == "QuanTriVien" and self._admin_view is not None:
+            if not self._embedded_shell and role == "QuanTriVien" and self._admin_view is not None:
                 self._admin_view.refresh_all()
         else:
             self.session_lbl.config(text="Trạng thái: Chưa đăng nhập", foreground="#475569")
@@ -435,6 +464,23 @@ class Module01View(ttk.Frame):
             self.notebook.tab(self.profile_tab, state="disabled")
             self.notebook.tab(self.password_tab, state="disabled")
             self.notebook.tab(self.admin_tab, state="hidden")
+            for var in (
+                self.prof_name,
+                self.prof_mssv,
+                self.prof_phone,
+                self.prof_avatar,
+                self.prof_bio,
+                self.cp_old,
+                self.cp_new,
+                self.cp_new2,
+                self.login_pw,
+                self.fp_otp,
+                self.fp_new_pw,
+            ):
+                var.set("")
+            self.feedback_lbl.config(text="")
+            if self._admin_view is not None and hasattr(self._admin_view, "on_session_changed"):
+                self._admin_view.on_session_changed()
 
     def _populate_profile(self, user: dict) -> None:
         self.prof_name.set(user.get("HoTen") or "")
@@ -632,6 +678,8 @@ class Module01View(ttk.Frame):
             if status == 200 and data.get("user"):
                 self.current_user = data["user"]
                 self._refresh_session_ui()
+                if callable(self._on_profile_updated):
+                    self._on_profile_updated(self.current_user)
                 self._set_status(data.get("message", "Cập nhật hồ sơ thành công."), False)
             else:
                 self._set_status(data.get("detail", f"Lưu hồ sơ thất bại (HTTP {status})."), True)

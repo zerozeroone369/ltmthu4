@@ -133,11 +133,11 @@ def list_posts(
             params.append(list(blocked_ids))
         friend_list = list(friend_ids or ())
         clauses.append(
-            """(
+            r"""(
                 b."MaNguoiDung" = %s
                 OR COALESCE(
                     CASE
-                        WHEN u."CaiDatRiengTu" ~ '^\\s*\\{.*\\}\\s*$'
+                        WHEN u."CaiDatRiengTu" ~ '^\s*\{.*\}\s*$'
                         THEN (u."CaiDatRiengTu"::jsonb ->> 'hienBaiViet')
                     END,
                     'CongDong'
@@ -145,7 +145,7 @@ def list_posts(
                 OR (
                     COALESCE(
                         CASE
-                            WHEN u."CaiDatRiengTu" ~ '^\\s*\\{.*\\}\\s*$'
+                            WHEN u."CaiDatRiengTu" ~ '^\s*\{.*\}\s*$'
                             THEN (u."CaiDatRiengTu"::jsonb ->> 'hienBaiViet')
                         END,
                         'CongDong'

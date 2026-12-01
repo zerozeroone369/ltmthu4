@@ -17,6 +17,7 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 from typing import Callable
 
+from client_ui import ReportViolationDialog, release_tk_variables
 from src.Shared.client_api import ApiError, query_path, request_json
 
 
@@ -29,11 +30,13 @@ class Module05View(ttk.Frame):
         server_url: str = "",
         token_provider: Callable[[], str] | None = None,
         server_url_provider: Callable[[], str] | None = None,
+        embedded_shell: bool = False,
     ):
         super().__init__(parent, padding=12)
         self.server_url = server_url or "http://127.0.0.1:8000"
         self.token_provider = token_provider or (lambda: "")
         self.server_url_provider = server_url_provider or (lambda: self.server_url)
+        self._embedded_shell = embedded_shell
 
         self._events: queue.Queue = queue.Queue()
         self._subjects: list[dict] = []
@@ -41,9 +44,64 @@ class Module05View(ttk.Frame):
         self._questions_data: list[dict] = []
         self._current_answers: list[dict] = []
         self._selected_question: dict | None = None
+        self._drain_after_id: str | None = None
+        self._init_after_id: str | None = None
 
         self._build_ui()
-        self.after(100, self._drain_events)
+        self.bind("<Destroy>", self._on_destroy_event)
+        self._drain_after_id = self.after(100, self._drain_events)
+        if not self._embedded_shell:
+            self._init_after_id = self.after(150, self._load_initial)
+
+    def _on_destroy_event(self, event) -> None:
+        if event.widget is self:
+            self._cleanup_resources()
+
+    def _cleanup_resources(self) -> None:
+        for aid in (self._drain_after_id, self._init_after_id):
+            if aid:
+                try:
+                    self.after_cancel(aid)
+                except tk.TclError:
+                    pass
+        self._drain_after_id = None
+        self._init_after_id = None
+        while not self._events.empty():
+            try:
+                self._events.get_nowait()
+            except queue.Empty:
+                break
+        release_tk_variables(self)
+
+    def _load_initial(self) -> None:
+        self._init_after_id = None
+        if not self.winfo_exists():
+            return
+        self.load_subjects()
+        self.load_communities()
+        self.refresh_questions()
+
+    def destroy(self) -> None:
+        self._cleanup_resources()
+        super().destroy()
+
+    def on_session_changed(self) -> None:
+        if not self.token_provider().strip():
+            self._questions_data = []
+            self._current_answers = []
+            self._selected_question = None
+            for item in self.tree.get_children():
+                self.tree.delete(item)
+            for item in self.ans_tree.get_children():
+                self.ans_tree.delete(item)
+            self.q_title_lbl.config(text="Chọn một câu hỏi để xem câu trả lời")
+            self.q_meta_lbl.config(text="")
+            for txt in (self.q_content_txt, self.ans_detail_txt):
+                txt.config(state="normal")
+                txt.delete("1.0", "end")
+                txt.config(state="disabled")
+            self.status_var.set("Đã đăng xuất.")
+            return
         self.load_subjects()
         self.load_communities()
         self.refresh_questions()
@@ -55,7 +113,8 @@ class Module05View(ttk.Frame):
                 fn(*args)
             except Exception:
                 pass
-        self.after(100, self._drain_events)
+        if self.winfo_exists():
+            self._drain_after_id = self.after(100, self._drain_events)
 
     def _post_event(self, fn: Callable, *args) -> None:
         self._events.put((fn, args))
@@ -66,23 +125,26 @@ class Module05View(ttk.Frame):
     def _build_ui(self) -> None:
         # Header
         header = ttk.Frame(self)
-        header.pack(fill="x", pady=(0, 10))
+        header.pack(fill="x", pady=(0, 8))
 
-        ttk.Label(
-            header,
-            text="M5 · Diễn Đàn Hỏi Đáp Học Thuật (Q&A & Upvote)",
-            font=("Segoe UI", 13, "bold"),
-        ).pack(side="left")
+        if not self._embedded_shell:
+            ttk.Label(
+                header,
+                text="M5 · Diễn Đàn Hỏi Đáp Học Thuật (Q&A & Upvote)",
+                font=("Segoe UI", 13, "bold"),
+            ).pack(side="left")
 
-        ttk.Label(
-            header,
-            text="Phụ trách: Huy (Full-stack)",
-            foreground="#2563eb",
-            font=("Segoe UI", 10, "italic"),
-        ).pack(side="left", padx=12)
+            ttk.Label(
+                header,
+                text="Phụ trách: Huy (Full-stack)",
+                foreground="#2563eb",
+                font=("Segoe UI", 10, "italic"),
+            ).pack(side="left", padx=12)
 
         self.status_var = tk.StringVar(value="Sẵn sàng")
-        ttk.Label(header, textvariable=self.status_var, foreground="#64748b").pack(side="right")
+        ttk.Label(header, textvariable=self.status_var, foreground="#64748b").pack(
+            side="left" if self._embedded_shell else "right"
+        )
 
         # Thanh tìm kiếm & lọc
         filter_bar = ttk.LabelFrame(self, text="Tìm kiếm & Lọc câu hỏi", padding=8)
@@ -92,6 +154,7 @@ class Module05View(ttk.Frame):
         self.subject_var = tk.StringVar(value="Tất cả")
         self.subject_cb = ttk.Combobox(filter_bar, textvariable=self.subject_var, state="readonly", width=18)
         self.subject_cb.pack(side="left", padx=(0, 8))
+        self.subject_cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_questions())
 
         ttk.Label(filter_bar, text="Từ khóa / #Thẻ:").pack(side="left", padx=(0, 4))
         self.search_entry = ttk.Entry(filter_bar, width=22)
@@ -108,6 +171,7 @@ class Module05View(ttk.Frame):
             width=15,
         )
         self.status_filter_cb.pack(side="left", padx=(0, 8))
+        self.status_filter_cb.bind("<<ComboboxSelected>>", lambda _e: self.refresh_questions())
 
         ttk.Button(filter_bar, text="Tìm kiếm", command=self.refresh_questions).pack(side="left", padx=(0, 6))
         ttk.Button(filter_bar, text="Làm mới", command=self.refresh_questions).pack(side="left", padx=(0, 6))
@@ -160,25 +224,30 @@ class Module05View(ttk.Frame):
         self.q_meta_lbl = ttk.Label(bottom_frame, text="", foreground="#64748b")
         self.q_meta_lbl.pack(anchor="w", pady=(0, 4))
 
-        self.q_content_txt = tk.Text(bottom_frame, height=3, wrap="word", relief="solid", borderwidth=1, state="disabled")
-        self.q_content_txt.pack(fill="x", pady=(0, 6))
+        q_txt_wrap = ttk.Frame(bottom_frame)
+        q_txt_wrap.pack(fill="x", pady=(0, 6))
+        self.q_content_txt = tk.Text(q_txt_wrap, height=3, wrap="word", relief="solid", borderwidth=1, state="disabled")
+        q_sb = ttk.Scrollbar(q_txt_wrap, orient="vertical", command=self.q_content_txt.yview)
+        self.q_content_txt.configure(yscrollcommand=q_sb.set)
+        self.q_content_txt.pack(side="left", fill="x", expand=True)
+        q_sb.pack(side="right", fill="y")
 
         # Danh sách các câu trả lời
         ans_box = ttk.Frame(bottom_frame)
-        ans_box.pack(fill="both", expand=True, pady=(0, 6))
+        ans_box.pack(fill="both", expand=True, pady=(0, 4))
 
         ans_cols = ("id", "correct", "upvotes", "author", "content", "created")
-        self.ans_tree = ttk.Treeview(ans_box, columns=ans_cols, show="headings", selectmode="browse")
+        self.ans_tree = ttk.Treeview(ans_box, columns=ans_cols, show="headings", selectmode="browse", height=4)
 
         self.ans_tree.heading("id", text="ID")
         self.ans_tree.heading("correct", text="Đáp án đúng")
         self.ans_tree.heading("upvotes", text="Upvotes 👍")
         self.ans_tree.heading("author", text="Người trả lời")
-        self.ans_tree.heading("content", text="Nội dung giải đáp")
+        self.ans_tree.heading("content", text="Tóm tắt giải đáp (chọn để đọc đầy đủ bên dưới)")
         self.ans_tree.heading("created", text="Thời gian")
 
         self.ans_tree.column("id", width=40, anchor="center")
-        self.ans_tree.column("correct", width=95, anchor="center")
+        self.ans_tree.column("correct", width=105, anchor="center")
         self.ans_tree.column("upvotes", width=80, anchor="center")
         self.ans_tree.column("author", width=120, anchor="w")
         self.ans_tree.column("content", width=380, anchor="w")
@@ -189,6 +258,16 @@ class Module05View(ttk.Frame):
 
         self.ans_tree.pack(side="left", fill="both", expand=True)
         ans_scroll.pack(side="right", fill="y")
+        self.ans_tree.bind("<<TreeviewSelect>>", self._on_answer_selected)
+
+        # Khung đọc toàn văn câu trả lời (không bị cắt cụt trên Treeview 1 dòng)
+        ans_detail_wrap = ttk.LabelFrame(bottom_frame, text="Nội dung đầy đủ câu trả lời đang chọn", padding=4)
+        ans_detail_wrap.pack(fill="x", pady=(0, 6))
+        self.ans_detail_txt = tk.Text(ans_detail_wrap, height=4, wrap="word", relief="solid", borderwidth=1, state="disabled")
+        ans_detail_sb = ttk.Scrollbar(ans_detail_wrap, orient="vertical", command=self.ans_detail_txt.yview)
+        self.ans_detail_txt.configure(yscrollcommand=ans_detail_sb.set)
+        self.ans_detail_txt.pack(side="left", fill="x", expand=True)
+        ans_detail_sb.pack(side="right", fill="y")
 
         # Thanh nút thao tác câu trả lời
         ans_actions = ttk.Frame(bottom_frame)
@@ -196,6 +275,7 @@ class Module05View(ttk.Frame):
 
         ttk.Button(ans_actions, text="👍 Upvote hữu ích", command=self.upvote_selected_answer).pack(side="left", padx=(0, 6))
         ttk.Button(ans_actions, text="✔ Chốt đáp án đúng", command=self.mark_correct_selected_answer).pack(side="left", padx=(0, 6))
+        ttk.Button(ans_actions, text="🚩 Báo cáo câu hỏi", command=self.report_selected_question).pack(side="left", padx=(0, 6))
         ttk.Button(ans_actions, text="✍ Trả lời câu hỏi này", command=self.open_answer_dialog).pack(side="right")
 
     # =========================================================================
@@ -208,9 +288,8 @@ class Module05View(ttk.Frame):
                 url = self._get_server_url()
                 data = request_json(url, "GET", "/api/m04/subjects")
                 items = data.get("items", [])
-                self._subjects = items
                 names = ["Tất cả"] + [f"{s.get('KyHieuMonHoc', '')} - {s.get('TenMonHoc', '')}" for s in items]
-                self._post_event(self._apply_subjects, names)
+                self._post_event(self._apply_subjects, items, names)
             except Exception as e:
                 self._post_event(self.status_var.set, f"Lỗi tải môn học: {e}")
 
@@ -221,13 +300,17 @@ class Module05View(ttk.Frame):
             try:
                 url = self._get_server_url()
                 data = request_json(url, "GET", "/api/m02/communities/tree")
-                self._communities = data.get("items", [])
+                self._post_event(self._apply_communities, data.get("items", []))
             except Exception:
                 pass
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_subjects(self, names: list[str]) -> None:
+    def _apply_communities(self, items: list[dict]) -> None:
+        self._communities = items
+
+    def _apply_subjects(self, items: list[dict], names: list[str]) -> None:
+        self._subjects = items
         self.subject_cb["values"] = names
         if names:
             self.subject_cb.current(0)
@@ -265,7 +348,6 @@ class Module05View(ttk.Frame):
                 )
                 data = request_json(url, "GET", path)
                 items = data.get("items", [])
-                self._questions_data = items
                 self._post_event(self._apply_questions, items)
             except Exception as e:
                 self._post_event(self.status_var.set, f"Lỗi: {e}")
@@ -273,6 +355,8 @@ class Module05View(ttk.Frame):
         threading.Thread(target=worker, daemon=True).start()
 
     def _apply_questions(self, questions: list[dict]) -> None:
+        self._questions_data = questions
+        prev_qid = self._selected_question.get("MaCauHoi") if self._selected_question else None
         for item in self.tree.get_children():
             self.tree.delete(item)
 
@@ -295,7 +379,40 @@ class Module05View(ttk.Frame):
                     created,
                 ),
             )
+            if prev_qid is not None and q.get("MaCauHoi") == prev_qid:
+                self._selected_question = q
+                self.tree.selection_set(str(prev_qid))
         self.status_var.set(f"Đã tải {len(questions)} câu hỏi.")
+
+    def _on_answer_selected(self, _event=None) -> None:
+        sel = self.ans_tree.selection()
+        if not sel:
+            return
+        aid = int(sel[0])
+        found = next((a for a in self._current_answers if a.get("MaCauTraLoi") == aid), None)
+        self.ans_detail_txt.config(state="normal")
+        self.ans_detail_txt.delete("1.0", "end")
+        if found:
+            header = f"{found.get('TenNguoiTraLoi', 'Sinh viên')} · 👍 {found.get('SoUpvote', 0)}"
+            if found.get("LaCauTraLoiDung"):
+                header += " · ✔ ĐÁP ÁN ĐÚNG"
+            self.ans_detail_txt.insert("end", f"{header}\n\n{found.get('NoiDung', '')}")
+        self.ans_detail_txt.config(state="disabled")
+
+    def report_selected_question(self) -> None:
+        if not self._selected_question:
+            messagebox.showinfo("Thông báo", "Vui lòng chọn một câu hỏi để báo cáo.")
+            return
+        qid = int(self._selected_question["MaCauHoi"])
+        ReportViolationDialog(
+            self,
+            get_server_url=self._get_server_url,
+            get_token=self.token_provider,
+            loai_noi_dung="CauHoi",
+            id_noi_dung=qid,
+            target_label=f"Câu hỏi #{qid}: {self._selected_question.get('TieuDe', '')}",
+            on_submitted=lambda msg: self.status_var.set(msg),
+        )
 
     def _on_question_selected(self, event=None) -> None:
         sel = self.tree.selection()
@@ -314,7 +431,8 @@ class Module05View(ttk.Frame):
         def worker():
             try:
                 url = self._get_server_url()
-                data = request_json(url, "GET", f"/api/m05/questions/{qid}")
+                tok = self.token_provider().strip()
+                data = request_json(url, "GET", f"/api/m05/questions/{qid}", token=tok)
                 self._post_event(self._apply_question_detail, data)
             except Exception as e:
                 self._post_event(self.status_var.set, f"Lỗi: {e}")
@@ -345,9 +463,9 @@ class Module05View(ttk.Frame):
 
         for a in answers:
             is_correct = "✔ ĐÁP ÁN ĐÚNG" if a.get("LaCauTraLoiDung") else ""
-            upvotes = f"👍 {a.get('SoUpvote', 0)}"
+            upvotes = f"👍 {a.get('SoUpvote', 0)}" + (" ✓" if a.get("da_vote") else "")
             author = a.get("TenNguoiTraLoi", "Sinh viên")
-            content = a.get("NoiDung", "")
+            content = (a.get("NoiDung") or "").replace("\n", " ")
             created = str(a.get("NgayTao", ""))[:16]
 
             self.ans_tree.insert(
@@ -363,6 +481,15 @@ class Module05View(ttk.Frame):
                     created,
                 ),
             )
+        if answers:
+            first_id = str(answers[0].get("MaCauTraLoi"))
+            self.ans_tree.selection_set(first_id)
+            self._on_answer_selected()
+        else:
+            self.ans_detail_txt.config(state="normal")
+            self.ans_detail_txt.delete("1.0", "end")
+            self.ans_detail_txt.insert("end", "Chưa có câu trả lời nào. Hãy là người đầu tiên giải đáp!")
+            self.ans_detail_txt.config(state="disabled")
 
     # =========================================================================
     # ĐẶT CÂU HỎI MỚI
@@ -422,26 +549,28 @@ class Module05View(ttk.Frame):
         content_txt = tk.Text(frm, height=6, wrap="word", relief="solid", borderwidth=1)
         content_txt.pack(fill="both", expand=True, pady=2)
 
+        ask_btn_ref: dict[str, ttk.Button] = {}
+
         def do_submit():
             title = title_entry.get().strip()
             content = content_txt.get("1.0", "end").strip()
             tags = tag_entry.get().strip()
 
-            if not title:
-                messagebox.showerror("Lỗi", "Vui lòng nhập tiêu đề câu hỏi.")
+            if len(title) < 3:
+                messagebox.showerror("Lỗi", "Tiêu đề câu hỏi phải có ít nhất 3 ký tự.", parent=top)
                 return
-            if not content:
-                messagebox.showerror("Lỗi", "Vui lòng nhập nội dung câu hỏi.")
+            if len(content) < 5:
+                messagebox.showerror("Lỗi", "Nội dung câu hỏi phải có ít nhất 5 ký tự.", parent=top)
                 return
 
             if not self._subjects:
                 self.status_var.set("Chưa tải được danh sách môn học, vui lòng bấm Làm mới.")
-                messagebox.showerror("Lỗi", "Chưa có dữ liệu môn học từ máy chủ. Vui lòng bấm Làm mới và thử lại.")
+                messagebox.showerror("Lỗi", "Chưa có dữ liệu môn học từ máy chủ. Vui lòng bấm Làm mới và thử lại.", parent=top)
                 return
 
             idx = subj_cb.current()
             if idx < 0 or idx >= len(self._subjects):
-                messagebox.showerror("Lỗi", "Vui lòng chọn một môn học.")
+                messagebox.showerror("Lỗi", "Vui lòng chọn một môn học.", parent=top)
                 return
             sub_id = self._subjects[idx]["MaMonHoc"]
 
@@ -453,8 +582,21 @@ class Module05View(ttk.Frame):
                 except ValueError:
                     comm_id = 1
 
-            top.destroy()
+            if "btn" in ask_btn_ref:
+                ask_btn_ref["btn"].configure(state="disabled")
             self.status_var.set("Đang gửi câu hỏi...")
+
+            def on_ok():
+                if top.winfo_exists():
+                    top.destroy()
+                messagebox.showinfo("Thành công", "Đã đăng câu hỏi mới thành công!")
+                self.refresh_questions()
+
+            def on_err(msg: str):
+                if top.winfo_exists() and "btn" in ask_btn_ref:
+                    ask_btn_ref["btn"].configure(state="normal")
+                messagebox.showerror("Lỗi", msg, parent=top if top.winfo_exists() else self)
+                self.status_var.set(f"Lỗi: {msg}")
 
             def worker():
                 try:
@@ -467,17 +609,17 @@ class Module05View(ttk.Frame):
                         "the_tu_khoa": tags,
                     }
                     request_json(url, "POST", "/api/m05/questions", token=token, payload=payload)
-                    self._post_event(messagebox.showinfo, "Thành công", "Đã đăng câu hỏi mới thành công!")
-                    self._post_event(self.refresh_questions)
+                    self._post_event(on_ok)
                 except Exception as e:
-                    self._post_event(messagebox.showerror, "Lỗi", str(e))
-                    self._post_event(self.status_var.set, f"Lỗi: {e}")
+                    self._post_event(on_err, str(e))
 
             threading.Thread(target=worker, daemon=True).start()
 
         btn_box = ttk.Frame(frm)
         btn_box.pack(fill="x", pady=(10, 0))
-        ttk.Button(btn_box, text="Đăng câu hỏi", command=do_submit).pack(side="right")
+        ask_btn = ttk.Button(btn_box, text="Đăng câu hỏi", command=do_submit)
+        ask_btn.pack(side="right")
+        ask_btn_ref["btn"] = ask_btn
         ttk.Button(btn_box, text="Hủy", command=top.destroy).pack(side="right", padx=8)
 
     # =========================================================================
@@ -509,14 +651,30 @@ class Module05View(ttk.Frame):
         ans_txt = tk.Text(frm, height=6, wrap="word", relief="solid", borderwidth=1)
         ans_txt.pack(fill="both", expand=True, pady=4)
 
+        ans_btn_ref: dict[str, ttk.Button] = {}
+
         def do_submit_answer():
             noi_dung = ans_txt.get("1.0", "end").strip()
             if not noi_dung:
-                messagebox.showerror("Lỗi", "Vui lòng nhập nội dung trả lời.")
+                messagebox.showerror("Lỗi", "Vui lòng nhập nội dung trả lời.", parent=top)
                 return
 
-            top.destroy()
+            if "btn" in ans_btn_ref:
+                ans_btn_ref["btn"].configure(state="disabled")
             self.status_var.set("Đang gửi câu trả lời...")
+
+            def on_ok():
+                if top.winfo_exists():
+                    top.destroy()
+                messagebox.showinfo("Thành công", "Đã gửi câu trả lời thành công!")
+                self.load_question_detail(qid)
+                self.refresh_questions()
+
+            def on_err(msg: str):
+                if top.winfo_exists() and "btn" in ans_btn_ref:
+                    ans_btn_ref["btn"].configure(state="normal")
+                messagebox.showerror("Lỗi", msg, parent=top if top.winfo_exists() else self)
+                self.status_var.set(f"Lỗi: {msg}")
 
             def worker():
                 try:
@@ -528,18 +686,17 @@ class Module05View(ttk.Frame):
                         token=token,
                         payload={"noi_dung": noi_dung},
                     )
-                    self._post_event(messagebox.showinfo, "Thành công", "Đã gửi câu trả lời thành công!")
-                    self._post_event(self.load_question_detail, qid)
-                    self._post_event(self.refresh_questions)
+                    self._post_event(on_ok)
                 except Exception as e:
-                    self._post_event(messagebox.showerror, "Lỗi", str(e))
-                    self._post_event(self.status_var.set, f"Lỗi: {e}")
+                    self._post_event(on_err, str(e))
 
             threading.Thread(target=worker, daemon=True).start()
 
         btn_box = ttk.Frame(frm)
         btn_box.pack(fill="x", pady=(8, 0))
-        ttk.Button(btn_box, text="Gửi câu trả lời", command=do_submit_answer).pack(side="right")
+        send_ans_btn = ttk.Button(btn_box, text="Gửi câu trả lời", command=do_submit_answer)
+        send_ans_btn.pack(side="right")
+        ans_btn_ref["btn"] = send_ans_btn
         ttk.Button(btn_box, text="Đóng", command=top.destroy).pack(side="right", padx=6)
 
     # =========================================================================

@@ -5,6 +5,7 @@ import tkinter as tk
 import urllib.parse
 from tkinter import messagebox, ttk
 
+from client_ui import ReportViolationDialog
 from .view_helpers import (
     GROUP_STATUS_LABELS,
     MEMBERSHIP_LABELS,
@@ -35,12 +36,16 @@ class Module06View(ttk.Frame):
         auth_token: str = "",
         get_token=None,
         get_server_url=None,
+        embedded_shell: bool = False,
+        on_open_chat=None,
     ):
         super().__init__(parent, padding=10)
         self.server_url = server_url or "http://127.0.0.1:8000"
         self.auth_token = auth_token
         self._get_token_cb = get_token
         self._get_server_url_cb = get_server_url
+        self._embedded_shell = embedded_shell
+        self._on_open_chat = on_open_chat
 
         self._subjects: list[dict] = []
         self._communities: list[dict] = []
@@ -70,7 +75,30 @@ class Module06View(ttk.Frame):
             self._quick_auth.pack(fill="x", pady=(0, 8))
         self._build_pages()
         self.show_section("list")
-        self.after(200, self.load_initial_data)
+        if not self._embedded_shell:
+            self.after(200, self.load_initial_data)
+
+    def on_session_changed(self) -> None:
+        """Reload study groups on login and wipe stale user/leader data cleanly on logout."""
+        if not self._token():
+            self._groups_by_id.clear()
+            self._ordered_group_ids.clear()
+            self._leader_groups_by_id.clear()
+            self._leader_group_ids.clear()
+            self._selected_group_id = None
+            self._selected_leader_group_id = None
+            self._selected_detail = None
+            for iid in self.groups_tree.get_children():
+                self.groups_tree.delete(iid)
+            for iid in self.members_tree.get_children():
+                self.members_tree.delete(iid)
+            self.detail_lbl.config(text="Chọn một nhóm bên trái để xem chi tiết.")
+            self.join_msg_var.set("")
+            self._clear_leader_panel()
+            self.show_section("list")
+            self._set_status("Đã đăng xuất.", False)
+            return
+        self.load_initial_data()
 
     def _has_external_token_provider(self) -> bool:
         if self._get_token_cb or self.auth_token:
@@ -145,12 +173,16 @@ class Module06View(ttk.Frame):
             command=self.load_initial_data,
         )
 
-        ttk.Label(
-            hdr,
-            text="Nhóm học tập",
-            font=("Segoe UI", 12, "bold"),
-        ).pack(side="left")
-        ttk.Button(hdr, text="Làm mới", command=self.load_initial_data).pack(side="right")
+        if not self._embedded_shell:
+            ttk.Label(
+                hdr,
+                text="Nhóm học tập",
+                font=("Segoe UI", 12, "bold"),
+            ).pack(side="left")
+        ttk.Button(hdr, text="+ Tạo nhóm mới", command=self.open_create_group_dialog).pack(side="left", padx=(4, 6))
+        ttk.Button(hdr, text="Quản lý nhóm", command=lambda: self.show_section("leader")).pack(side="left", padx=(0, 6))
+        ttk.Button(hdr, text="Danh sách nhóm", command=lambda: self.show_section("list")).pack(side="left")
+        ttk.Button(hdr, text="🔄 Làm mới", command=self.load_initial_data).pack(side="right")
 
         self.status_lbl = ttk.Label(
             self,
@@ -289,11 +321,15 @@ class Module06View(ttk.Frame):
         join_box.columnconfigure(1, weight=1)
 
         btn_row = ttk.Frame(join_box)
-        btn_row.grid(row=1, column=0, columnspan=2, sticky="w", pady=(6, 0))
+        btn_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
         self.join_btn = ttk.Button(btn_row, text="Xin tham gia", command=self.join_selected_group)
         self.join_btn.pack(side="left")
         self.leave_btn = ttk.Button(btn_row, text="Rời nhóm", command=self.leave_group_as_member)
-        self.leave_btn.pack(side="left", padx=8)
+        self.leave_btn.pack(side="left", padx=6)
+        if callable(self._on_open_chat):
+            self.chat_group_btn = ttk.Button(btn_row, text="💬 Chat nhóm", command=self._open_selected_group_chat)
+            self.chat_group_btn.pack(side="left", padx=(0, 6))
+        ttk.Button(btn_row, text="🚩 Báo cáo", command=self._report_selected_group).pack(side="right")
 
         mem_box = ttk.LabelFrame(self.detail_box, text="Thành viên nhóm", padding=6)
         mem_box.pack(fill="both", expand=True)
@@ -399,6 +435,7 @@ class Module06View(ttk.Frame):
             command=lambda: self.review_selected_request("TuChoi"),
         )
         self.requests_tree.bind("<Button-3>", self._on_right_click_request)
+        self.requests_tree.bind("<Button-2>", self._on_right_click_request)
         self.requests_tree.bind("<Double-1>", self._on_double_click_request)
 
         cap_box = ttk.LabelFrame(ctrl_pane, text="Giới hạn sĩ số", padding=10)
@@ -763,6 +800,8 @@ class Module06View(ttk.Frame):
         url = f"{self._server_url()}/api/m06/groups/{group_id}"
 
         def on_done(res):
+            if self._selected_group_id != group_id:
+                return
             status, data = res
             if status != 200:
                 self._set_status(data.get("detail", "Không tải được chi tiết nhóm."), True)
@@ -771,10 +810,11 @@ class Module06View(ttk.Frame):
             g = data["group"]
 
             group_status_vi = label_from_code(GROUP_STATUS_LABELS, g.get("TrangThai"))
-            my_state = label_from_code(MEMBERSHIP_LABELS, g.get("TrangThaiCuaToi"), "Chưa tham gia")
+            raw_state = g.get("TrangThaiCuaToi")
+            my_state = label_from_code(MEMBERSHIP_LABELS, raw_state, "Chưa tham gia")
             my_role = label_from_code(ROLE_LABELS, g.get("VaiTroCuaToi"), "-")
             summary = (
-                f"Nhóm: {g['TenNhom']} ({group_status_vi})\n"
+                f"Nhóm #{g['MaNhomHoc']}: {g['TenNhom']} ({group_status_vi})\n"
                 f"Môn: {g['TenMonHoc']} | Cộng đồng: {g['TenCongDong']}\n"
                 f"Trưởng nhóm: {g['TenTruongNhom']} | Sĩ số: {g['SoThanhVienHienTai']}/{g['SoThanhVienToiDa']} | "
                 f"Đơn chờ: {g.get('SoDonChoDuyet', 0)}\n"
@@ -782,6 +822,12 @@ class Module06View(ttk.Frame):
                 f"Trạng thái của bạn: {my_state} (Vai trò: {my_role})"
             )
             self.detail_lbl.config(text=summary)
+            can_join = raw_state not in {"DaThamGia", "ChoDuyet"} and g.get("TrangThai") == "DangMo"
+            can_leave = raw_state == "DaThamGia"
+            self.join_btn.configure(state="normal" if can_join else "disabled")
+            self.leave_btn.configure(state="normal" if can_leave else "disabled")
+            if hasattr(self, "chat_group_btn"):
+                self.chat_group_btn.configure(state="normal" if can_leave else "disabled")
 
             for iid in self.members_tree.get_children():
                 self.members_tree.delete(iid)
@@ -807,6 +853,29 @@ class Module06View(ttk.Frame):
                 self._populate_leader_panel(data)
 
         run_async_tk(self, lambda: http_json(url, "GET", token=tok), on_done)
+
+    def _open_selected_group_chat(self) -> None:
+        if not self._selected_group_id:
+            self._set_status("Chọn một nhóm học đã tham gia để mở chat.", True)
+            return
+        g = (self._selected_detail or {}).get("group") or self._groups_by_id.get(self._selected_group_id) or {}
+        if callable(self._on_open_chat):
+            self._on_open_chat("group", int(self._selected_group_id), g.get("TenNhom") or f"Nhóm #{self._selected_group_id}")
+
+    def _report_selected_group(self) -> None:
+        if not self._selected_group_id:
+            self._set_status("Chọn một nhóm học trước khi báo cáo vi phạm.", True)
+            return
+        g = (self._selected_detail or {}).get("group") or self._groups_by_id.get(self._selected_group_id) or {}
+        ReportViolationDialog(
+            self,
+            get_server_url=self._server_url,
+            get_token=self._token,
+            loai_noi_dung="NhomHoc",
+            id_noi_dung=int(self._selected_group_id),
+            target_label=f"Nhóm học #{self._selected_group_id}: {g.get('TenNhom', '')}",
+            on_submitted=lambda msg: self._set_status(msg, False),
+        )
 
     def _on_right_click_request(self, event) -> None:
         iid = self.requests_tree.identify_row(event.y)
