@@ -3,12 +3,25 @@ Bảng sở hữu trong 18 bảng tinh gọn: MonHoc, TaiLieu, DanhGiaTaiLieu.
 """
 from __future__ import annotations
 
+import threading
+import time
+
 import psycopg
 from psycopg.rows import dict_row
 
 from src.Shared.config.db import get_conn, get_database_url
 
 TABLES = ["MonHoc", "TaiLieu", "DanhGiaTaiLieu"]
+
+_SUBJ_CACHE_LOCK = threading.Lock()
+_SUBJ_CACHE: tuple[list[dict], float] | None = None
+_SUBJ_CACHE_TTL = 30.0
+
+
+def invalidate_subjects_cache() -> None:
+    global _SUBJ_CACHE
+    with _SUBJ_CACHE_LOCK:
+        _SUBJ_CACHE = None
 
 
 def get_module_health() -> dict:
@@ -26,6 +39,14 @@ def get_module_health() -> dict:
 
 def list_subjects(ma_truong: int | None = None, search: str = "") -> list[dict]:
     """Lấy danh sách các môn học đang mở kèm bộ lọc mã trường và tìm kiếm tên."""
+    global _SUBJ_CACHE
+    unfiltered = ma_truong is None and not search.strip()
+    if unfiltered:
+        now = time.monotonic()
+        with _SUBJ_CACHE_LOCK:
+            if _SUBJ_CACHE is not None and (now - _SUBJ_CACHE[1]) < _SUBJ_CACHE_TTL:
+                return [dict(r) for r in _SUBJ_CACHE[0]]
+
     clauses = ["\"TrangThai\" = 'DangMo'"]
     params: list[object] = []
 
@@ -47,7 +68,11 @@ def list_subjects(ma_truong: int | None = None, search: str = "") -> list[dict]:
     """
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(query, tuple(params))
-        return list(cur.fetchall())
+        rows = list(cur.fetchall())
+    if unfiltered:
+        with _SUBJ_CACHE_LOCK:
+            _SUBJ_CACHE = ([dict(r) for r in rows], time.monotonic())
+    return rows
 
 
 def get_subject_by_id(ma_mon_hoc: int) -> dict | None:
@@ -112,6 +137,7 @@ def create_subject(
             )
             row = cur.fetchone()
             conn.commit()
+            invalidate_subjects_cache()
             return row
         except psycopg.errors.Error as exc:
             conn.rollback()
@@ -311,6 +337,7 @@ def add_rating(
             )
             row = cur.fetchone()
             conn.commit()
+            invalidate_subjects_cache()
             return row
         except psycopg.errors.UniqueViolation as exc:
             conn.rollback()

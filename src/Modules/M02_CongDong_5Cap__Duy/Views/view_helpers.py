@@ -1,7 +1,7 @@
 """Shared Tkinter session & status mixin for Duy Desktop Views (M02, M03)."""
 from __future__ import annotations
 
-from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import run_async_tk
+from src.Shared.tcp_view_client import run_async_tk
 
 
 class SessionAwareViewMixin:
@@ -15,7 +15,7 @@ class SessionAwareViewMixin:
         get_token,
         get_server_url,
     ) -> None:
-        self.server_url = server_url or "http://127.0.0.1:8000"
+        self.server_url = server_url or "127.0.0.1:9000"
         self.auth_token = auth_token
         self._get_token_cb = get_token
         self._get_server_url_cb = get_server_url

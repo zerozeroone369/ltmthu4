@@ -699,3 +699,150 @@ def transfer_and_leave_transaction(
             updated_group = _fetch_group_row(cur, group_id, viewer_id=user_id)
         conn.commit()
     return {"action": action, "group": updated_group, "notification": notif}
+
+
+def remove_member_transaction(
+    *,
+    group_id: int,
+    leader_id: int,
+    target_user_id: int,
+) -> dict:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT "MaNhomHoc", "MaTruongNhom", "TenNhom",
+                       "SoThanhVienHienTai", "SoThanhVienToiDa", "TrangThai"
+                FROM "NhomHoc"
+                WHERE "MaNhomHoc" = %s
+                FOR UPDATE
+                """,
+                (group_id,),
+            )
+            group = cur.fetchone()
+            if not group:
+                raise DomainError("GROUP_NOT_FOUND")
+            if group["TrangThai"] in {"DaDong", "BiAn", "DaXoa"}:
+                raise DomainError("GROUP_CLOSED")
+            if int(group["MaTruongNhom"]) != int(leader_id):
+                raise DomainError("NOT_LEADER")
+            if int(target_user_id) == int(leader_id):
+                raise DomainError("CANNOT_REMOVE_SELF")
+
+            cur.execute(
+                """
+                SELECT "MaNguoiDung"
+                FROM "ThanhVienNhom"
+                WHERE "MaNhomHoc" = %s AND "TrangThai" = 'DaThamGia'
+                FOR UPDATE
+                """,
+                (group_id,),
+            )
+            active_ids = {int(r["MaNguoiDung"]) for r in cur.fetchall()}
+            if int(target_user_id) not in active_ids:
+                raise DomainError("TARGET_NOT_MEMBER")
+
+            cur.execute(
+                'DELETE FROM "ThanhVienNhom" WHERE "MaNhomHoc" = %s AND "MaNguoiDung" = %s',
+                (group_id, target_user_id),
+            )
+            new_count = max(0, len(active_ids) - 1)
+            new_status = (
+                "DangTuyen"
+                if group["TrangThai"] == "DaDay" and new_count < int(group["SoThanhVienToiDa"])
+                else group["TrangThai"]
+            )
+            cur.execute(
+                """
+                UPDATE "NhomHoc"
+                SET "SoThanhVienHienTai" = %s, "TrangThai" = %s
+                WHERE "MaNhomHoc" = %s
+                """,
+                (new_count, new_status, group_id),
+            )
+            notif = {
+                "MaNguoiNhan": int(target_user_id),
+                "MaNguoiThucHien": int(leader_id),
+                "LoaiThongBao": "NhomHoc",
+                "NoiDung": f"Bạn đã bị xóa khỏi nhóm học '{group['TenNhom']}' bởi Trưởng nhóm.",
+                "LienKet": f"/groups/{group_id}",
+            }
+            _insert_notification(cur, notif)
+            updated_group = _fetch_group_row(cur, group_id, viewer_id=leader_id)
+        conn.commit()
+    return {"group": updated_group, "notification": notif}
+
+
+def disband_group_transaction(
+    *,
+    group_id: int,
+    leader_id: int,
+) -> dict:
+    with get_conn() as conn:
+        with conn.cursor() as cur:
+            cur.execute(
+                """
+                SELECT "MaNhomHoc", "MaTruongNhom", "TenNhom",
+                       "SoThanhVienHienTai", "SoThanhVienToiDa", "TrangThai"
+                FROM "NhomHoc"
+                WHERE "MaNhomHoc" = %s
+                FOR UPDATE
+                """,
+                (group_id,),
+            )
+            group = cur.fetchone()
+            if not group:
+                raise DomainError("GROUP_NOT_FOUND")
+            if group["TrangThai"] in {"DaDong", "BiAn", "DaXoa"}:
+                raise DomainError("GROUP_CLOSED")
+            if int(group["MaTruongNhom"]) != int(leader_id):
+                raise DomainError("NOT_LEADER")
+
+            cur.execute(
+                """
+                SELECT "MaNguoiDung"
+                FROM "ThanhVienNhom"
+                WHERE "MaNhomHoc" = %s AND "TrangThai" = 'DaThamGia'
+                FOR UPDATE
+                """,
+                (group_id,),
+            )
+            other_ids = [int(r["MaNguoiDung"]) for r in cur.fetchall() if int(r["MaNguoiDung"]) != int(leader_id)]
+
+            cur.execute(
+                """
+                UPDATE "ThanhVienNhom"
+                SET "TrangThai" = 'TuChoi'
+                WHERE "MaNhomHoc" = %s AND "TrangThai" = 'ChoDuyet'
+                """,
+                (group_id,),
+            )
+            cur.execute(
+                """
+                DELETE FROM "ThanhVienNhom"
+                WHERE "MaNhomHoc" = %s AND "TrangThai" = 'DaThamGia'
+                """,
+                (group_id,),
+            )
+            cur.execute(
+                """
+                UPDATE "NhomHoc"
+                SET "SoThanhVienHienTai" = 0, "TrangThai" = 'DaDong'
+                WHERE "MaNhomHoc" = %s
+                """,
+                (group_id,),
+            )
+            notifications: list[dict] = []
+            for uid in other_ids:
+                notif = {
+                    "MaNguoiNhan": uid,
+                    "MaNguoiThucHien": int(leader_id),
+                    "LoaiThongBao": "NhomHoc",
+                    "NoiDung": f"Nhóm học '{group['TenNhom']}' đã được Trưởng nhóm giải tán/đóng.",
+                    "LienKet": f"/groups/{group_id}",
+                }
+                _insert_notification(cur, notif)
+                notifications.append(notif)
+            updated_group = _fetch_group_row(cur, group_id, viewer_id=leader_id)
+        conn.commit()
+    return {"group": updated_group, "notifications": notifications}

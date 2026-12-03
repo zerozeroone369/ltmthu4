@@ -6,16 +6,15 @@ import tkinter as tk
 from datetime import UTC, datetime
 
 import pytest
-from fastapi.testclient import TestClient
 from passlib.context import CryptContext
 
 import client_app
-import server
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Models import m01_model
 from src.Modules.M02_CongDong_5Cap__Duy.Models import m02_model
 from src.Modules.M03_BaiViet_KetBan__Duy.Models import m03_model
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Models import m10_model
 from src.Shared.middlewares import auth_middleware
+from src.Shared.tcp_test_client import TCPTestClient
 
 _PWD = CryptContext(schemes=["bcrypt"], deprecated="auto")
 
@@ -202,7 +201,8 @@ def integrated_server_client(monkeypatch):
     monkeypatch.setattr(m10_model, "get_report_by_id", lambda rid: dict(reports[rid]) if rid in reports else None)
     monkeypatch.setattr(m10_model, "resolve_report_transaction", resolve_rep)
 
-    return TestClient(server.app), posts
+    with TCPTestClient() as client:
+        yield client, posts
 
 
 def test_cross_module_m01_m02_m03_m10_workflow(integrated_server_client):
@@ -266,103 +266,199 @@ def test_desktop_client_app_smoke():
         pytest.skip("No GUI display available")
     app.withdraw()
     assert app.content is not None
+    assert hasattr(app, "toast")
+    assert app.auth_gate.sv_remember.get() is True
+    assert app.auth_gate.adm_remember.get() is True
+
+    clicked = {"n": 0}
+    app.show_toast("Tin nhắn mới", "Xin chào StudentLife", on_click=lambda: clicked.__setitem__("n", clicked["n"] + 1))
+    app.toast._handle_click()
+    assert clicked["n"] == 1
+
     app.update_idletasks()
     app.destroy()
 
 
-def test_in_app_updater_zip_git_and_server_version(tmp_path, monkeypatch):
-    import io
-    import zipfile
-    import client_updater
-    import server
+def test_remember_me_local_session_persistence(tmp_path):
+    import os
+    import client_ui
 
-    # 1. Server /api/version and HEAD /health work cleanly
-    api_client = TestClient(server.app)
-    r_ver = api_client.get("/api/version")
-    assert r_ver.status_code == 200
-    assert r_ver.json()["version"] == client_updater.APP_VERSION
-    assert api_client.head("/api/version").status_code == 200
-    assert api_client.head("/health").status_code == 200
+    sess_file = tmp_path / ".studentlife_session.json"
 
-    # 2. Version comparison helper
-    assert client_updater.parse_version_tuple("1.4.0") > client_updater.parse_version_tuple("1.3.0")
-    assert client_updater.parse_version_tuple("1.3.0") == client_updater.parse_version_tuple("v1.3.0")
-
-    # 3. ZIP install mode check_for_update: records baseline on first run, detects new SHA on second run
-    app_dir = tmp_path / "zip_install"
-    app_dir.mkdir()
-    (app_dir / "client_app.py").write_text("# old v1\n", encoding="utf-8")
-    (app_dir / "requirements.txt").write_text("fastapi>=0.115.0\n", encoding="utf-8")
-    (app_dir / ".env").write_text("SERVER_URL=https://custom.local\n", encoding="utf-8")
-    (app_dir / "uploads").mkdir()
-    (app_dir / "uploads" / "keep.txt").write_text("user-file", encoding="utf-8")
-
-    monkeypatch.setattr(
-        client_updater,
-        "_http_get_json",
-        lambda url, timeout=8.0: {"sha": "aaaa111122223333", "commit": {"message": "Initial release", "committer": {"date": "2026-12-01"}}},
+    assert client_ui.load_local_session(session_path=sess_file) is None
+    client_ui.save_local_session(
+        access_token="tok-secret-123",
+        server_url="127.0.0.1:9000/",
+        portal_mode="student",
+        email="sv1@dau.edu.vn",
+        session_path=sess_file,
     )
-    info1 = client_updater.check_for_update(app_dir)
-    assert info1.install_mode == "zip"
-    assert info1.has_update is False  # baseline recorded cleanly
+    assert sess_file.is_file()
+    if os.name == "posix":
+        assert (sess_file.stat().st_mode & 0o777) == 0o600
 
-    # Now remote moves to a newer commit
-    monkeypatch.setattr(
-        client_updater,
-        "_http_get_json",
-        lambda url, timeout=8.0: {"sha": "bbbb444455556666", "commit": {"message": "feat: new update", "committer": {"date": "2026-12-02"}}},
+    loaded = client_ui.load_local_session(session_path=sess_file)
+    assert loaded is not None
+    assert loaded["access_token"] == "tok-secret-123"
+    assert loaded["server_url"] == "127.0.0.1:9000"
+    assert loaded["portal_mode"] == "student"
+    assert loaded["email"] == "sv1@dau.edu.vn"
+    assert loaded.get("saved_at")
+
+    client_ui.clear_local_session(session_path=sess_file)
+    assert not sess_file.exists()
+    assert client_ui.load_local_session(session_path=sess_file) is None
+
+
+def test_standalone_tcp_rejects_web_protocols_and_formats_errors():
+    from src.Shared import tcp_view_client
+    from src.Shared.tcp_protocol import parse_server_addr
+
+    assert parse_server_addr("127.0.0.1:9000") == ("127.0.0.1", 9000)
+    assert parse_server_addr("192.168.1.15:9050") == ("192.168.1.15", 9050)
+    assert parse_server_addr("tcp://127.0.0.1:9100") == ("127.0.0.1", 9100)
+
+    # Tuyệt đối từ chối địa chỉ giao thức Web (HTTP/HTTPS/WS)
+    for web_url in ("http://127.0.0.1:8000", "https://ltmthu4.onrender.com", "ws://127.0.0.1:8000/ws"):
+        with pytest.raises(ValueError, match="HTTP/HTTPS"):
+            parse_server_addr(web_url)
+
+    raw_detail = [
+        {"loc": ["body", "mat_khau"], "msg": "String should have at least 6 characters"},
+        {"loc": ["body", "email"], "msg": "value is not a valid email address"},
+    ]
+    msg = tcp_view_client.format_error_detail(raw_detail, "Lỗi xác thực")
+    assert "mat_khau" in msg and "at least 6 characters" in msg
+
+
+def test_pure_standalone_tcp_string_file_parallel_and_sequential(tmp_path):
+    import concurrent.futures
+    from src.Shared.errors import AppError
+    from src.Shared.tcp_client import TCPClient, tcp_download_file, tcp_send_command, tcp_upload_file
+    from src.Shared.tcp_server import StudentLifeTCPServer
+    from src.Shared.tcp_view_client import TCPClientError, tcp_command, tcp_request
+    from src.Shared.validation import FileDownloadResult
+
+    stored_files: dict[str, bytes] = {}
+
+    def custom_handler(*, module, action, payload, token="", file_bytes=None, filename=""):
+        if module == "SYS" and action == "HEALTH":
+            return 200, {"ok": True, "status": "ok", "db_status": {"connected": True, "tables": 18}}
+        if module == "DEMO" and action == "PING_DATA":
+            return 200, {"ok": True, "echo": payload, "token": token}
+        if module == "DEMO" and action == "DENIED":
+            raise AppError(403, "Không đủ quyền thực thi lệnh TCP")
+        if module == "M04" and action == "DOC_UPLOAD":
+            assert file_bytes is not None
+            stored_files[filename] = file_bytes
+            return 201, {"ok": True, "filename": filename, "size": len(file_bytes), "title": payload.get("tieu_de")}
+        if module == "M04" and action == "DOC_DOWNLOAD":
+            target_file = tmp_path / "server_doc.pdf"
+            target_file.write_bytes(stored_files["demo.pdf"])
+            return FileDownloadResult(file_path=str(target_file), filename="demo.pdf", download_count=7)
+        raise AppError(404, f"Không tìm thấy {module}.{action}")
+
+    srv = StudentLifeTCPServer(
+        host="127.0.0.1",
+        port=0,
+        serve_mode="parallel",
+        bootstrap_admin=False,
+        command_handler=custom_handler,
     )
-    info2 = client_updater.check_for_update(app_dir)
-    assert info2.has_update is True
-    assert info2.short_remote_sha == "bbbb444"
+    srv.start()
+    try:
+        addr = f"127.0.0.1:{srv.bound_port}"
 
-    # Build a fake GitHub main.zip containing updated client_app.py + a bogus .env that MUST NOT overwrite user's .env
-    buf = io.BytesIO()
-    with zipfile.ZipFile(buf, "w") as zf:
-        zf.writestr("ltmthu4-main/client_app.py", "# updated v2\n")
-        zf.writestr("ltmthu4-main/requirements.txt", "fastapi>=0.115.0\n")
-        zf.writestr("ltmthu4-main/.env", "OVERWRITTEN=BAD\n")
-        zf.writestr("ltmthu4-main/src/new_file.py", "X = 1\n")
-    zip_bytes = buf.getvalue()
+        # 1. Gói tin chuỗi Echo chuẩn Slide 13
+        with TCPClient("127.0.0.1", srv.bound_port, timeout=5.0) as cli:
+            assert cli.echo("Chap04-Standalone-TCP") == "Chap04-Standalone-TCP"
 
-    class _FakeResp(io.BytesIO):
-        def __enter__(self):
-            return self
-        def __exit__(self, *args):
-            return False
+        # 2. Gói tin chuỗi CMD/RES qua tcp_command & tcp_request
+        st, hdata = tcp_command(addr, "SYS", "HEALTH")
+        assert st == 200 and hdata["status"] == "ok"
 
-    monkeypatch.setattr(client_updater.urllib.request, "urlopen", lambda req, timeout=45.0: _FakeResp(zip_bytes))
-    res = client_updater.apply_update(app_dir, info2)
-    assert res.ok is True
-    assert res.needs_restart is True
-    assert res.requirements_installed is False  # unchanged requirements.txt skipped pip!
-    assert (app_dir / "client_app.py").read_text(encoding="utf-8") == "# updated v2\n"
-    assert (app_dir / "src" / "new_file.py").read_text(encoding="utf-8") == "X = 1\n"
-    assert (app_dir / ".env").read_text(encoding="utf-8") == "SERVER_URL=https://custom.local\n"
-    assert (app_dir / "uploads" / "keep.txt").read_text(encoding="utf-8") == "user-file"
+        res = tcp_request(addr, "DEMO", "PING_DATA", token="tok-xyz", payload={"sv": "Duy"})
+        assert res == {"ok": True, "echo": {"sv": "Duy"}, "token": "tok-xyz"}
 
-    # 4. ZipSlip malicious archive is blocked safely
-    evil_buf = io.BytesIO()
-    with zipfile.ZipFile(evil_buf, "w") as zf:
-        zf.writestr("../../escaped.txt", "pwn")
-    monkeypatch.setattr(client_updater.urllib.request, "urlopen", lambda req, timeout=45.0: _FakeResp(evil_buf.getvalue()))
-    evil_res = client_updater.apply_update(app_dir, info2)
-    assert evil_res.ok is False
+        # 3. Mã lỗi AppError trả gọn về Client thành TCPClientError
+        with pytest.raises(TCPClientError) as exc_info:
+            tcp_request(addr, "DEMO", "DENIED")
+        assert exc_info.value.status_code == 403
+        assert "Không đủ quyền" in str(exc_info.value)
 
-    # 5. Git mode refuses safely when dirty working tree
-    git_info = client_updater.UpdateInfo(
-        has_update=True,
-        current_version="1.3.0",
-        remote_version="1.3.0",
-        current_sha="1111111",
-        remote_sha="2222222",
-        summary="Test",
-        updated_at="",
-        install_mode="git",
-        zip_url=client_updater.GITHUB_ZIP_URL,
-        source="github",
+        # 4. Gói tin tệp tin nhị phân KIND_FILE (Upload -> lưu -> Download đúng từng byte)
+        src_pdf = tmp_path / "demo.pdf"
+        raw_pdf = b"%PDF-1.4\x00\x01\x02BINARY-FILE-TCP-PACKET-2026" * 64
+        src_pdf.write_bytes(raw_pdf)
+
+        up_st, up_res = tcp_upload_file(
+            addr,
+            "M04",
+            "DOC_UPLOAD",
+            meta={"tieu_de": "Đề cương TCP"},
+            file_path=src_pdf,
+            filename="demo.pdf",
+            token="tok-xyz",
+        )
+        assert up_st == 201
+        assert up_res["size"] == len(raw_pdf)
+
+        dl_path = tmp_path / "downloaded.pdf"
+        dl_st, dl_res = tcp_download_file(addr, "M04", "DOC_DOWNLOAD", {"document_id": 1}, dl_path, token="tok-xyz")
+        assert dl_st == 200
+        assert dl_res["download_count"] == 7
+        assert dl_path.read_bytes() == raw_pdf
+
+        # 5. Phục vụ song song đa luồng (5 Client đồng thời)
+        def hit(i: int) -> int:
+            code, d = tcp_send_command(addr, "DEMO", "PING_DATA", {"client": i})
+            assert code == 200
+            return d["echo"]["client"]
+
+        with concurrent.futures.ThreadPoolExecutor(max_workers=5) as ex:
+            assert sorted(ex.map(hit, range(5))) == [0, 1, 2, 3, 4]
+        assert srv.get_stats()["total_accepted"] >= 10
+    finally:
+        srv.stop()
+    assert srv.is_running is False
+
+    # 6. Chế độ phục vụ tuần tự (Sequential — Slide 5-7) cũng hoạt động chuẩn
+    seq_srv = StudentLifeTCPServer(
+        host="127.0.0.1",
+        port=0,
+        serve_mode="sequential",
+        bootstrap_admin=False,
+        command_handler=custom_handler,
     )
-    monkeypatch.setattr(client_updater, "_run_git", lambda _d, *args, timeout=20.0: (0, " M client_app.py", ""))
-    dirty_res = client_updater.apply_update(app_dir, git_info)
-    assert dirty_res.ok is False
-    assert "chưa commit" in dirty_res.message
+    seq_srv.start()
+    try:
+        with TCPClient("127.0.0.1", seq_srv.bound_port, timeout=5.0) as cli:
+            assert cli.echo("Seq-OK") == "Seq-OK"
+    finally:
+        seq_srv.stop()
+
+
+def test_server_console_desktop_smoke():
+    import socket as _socket
+    import server_app
+
+    with _socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        free_port = probe.getsockname()[1]
+
+    try:
+        win = server_app.StudentLifeServerConsole(auto_start=False, initial_port=free_port)
+    except tk.TclError:
+        pytest.skip("No GUI display available")
+    win.withdraw()
+    try:
+        win.host_var.set("127.0.0.1")
+        win.port_var.set(str(free_port))
+        win.start_server()
+        assert win._server is not None and win._server.is_running
+        assert win._server.bound_port == free_port
+        win.stop_server()
+        assert win._server is None
+        win.update_idletasks()
+    finally:
+        win._on_close()

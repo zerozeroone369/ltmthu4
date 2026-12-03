@@ -6,35 +6,32 @@ Thiết kế 2 không gian phân tách rõ rệt theo vai trò:
 """
 from __future__ import annotations
 
+import argparse
 import inspect
-import json
 import os
 import threading
+import time
 import tkinter as tk
 from tkinter import messagebox, ttk
-import urllib.request
 
 import customtkinter as ctk
 from dotenv import load_dotenv
 
 from client_ui import (
+    APP_VERSION,
     PALETTE,
     UI_FONT,
     AuthGateFrame,
     FlatButton,
     ServerSettingsDialog,
-    UpdateDialog,
+    ToastBanner,
     apply_social_theme,
+    clear_local_session,
+    load_local_session,
     release_tk_variables,
     ui_font,
 )
-from client_updater import (
-    APP_VERSION,
-    UpdateInfo,
-    check_for_update,
-    launch_restarted_client,
-)
-from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import http_json, run_async_tk
+from src.Shared.tcp_view_client import run_async_tk, tcp_command
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.m01_view import Module01View
 from src.Modules.M02_CongDong_5Cap__Duy.Views.m02_view import Module02View
 from src.Modules.M03_BaiViet_KetBan__Duy.Views.m03_view import Module03View
@@ -45,9 +42,11 @@ from src.Modules.M07_Campus__Bao.Views.m07_view import Module07View
 from src.Modules.M08_BangTin_RiengTu__Thai.Views.m08_view import Module08View
 from src.Modules.M09_Chat_ThongBao_Realtime__Thai.Views.m09_view import Module09View
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
+from src.Shared.tcp_client import tcp_send_command
+from src.Shared.tcp_protocol import DEFAULT_SERVER_ADDR, parse_server_addr
 
 load_dotenv()
-DEFAULT_SERVER = os.getenv("SERVER_URL", "https://ltmthu4.onrender.com")
+DEFAULT_SERVER = os.getenv("TCP_SERVER_ADDR", DEFAULT_SERVER_ADDR)
 
 # Navigation structure for Student Workspace (Light Minimalist)
 # Tuple: (nav_id, page_key, subtab, label, subtitle)
@@ -55,7 +54,8 @@ _STUDENT_NAV_GROUPS = [
     (
         "KHÔNG GIAN",
         [
-            ("sv_m08", "m08", None, "Bảng tin", "Bảng tin học thuật và hoạt động lớp học"),
+            ("sv_m08", "m08", "feed", "Bảng tin", "Bảng tin học thuật và hoạt động lớp học"),
+            ("sv_my_posts", "m08", "my_posts", "Bài viết của tôi", "Quản lý, chỉnh sửa, xóa bài viết của bạn và xem bình luận"),
             ("sv_m09", "m09", None, "Tin nhắn & Thông báo", "Trò chuyện trực tiếp và thông báo thời gian thực"),
             ("sv_m03", "m03", None, "Bài viết & Bạn bè", "Đăng bài, tương tác và kết nối bạn học"),
         ],
@@ -106,14 +106,16 @@ _ADMIN_NAV_GROUPS = [
 class MxhDesktopClient(ctk.CTk):
     """Cửa sổ chính StudentLife Desktop Client với 2 không gian Sinh viên / Quản trị viên tách biệt."""
 
-    def __init__(self):
+    def __init__(self, *, initial_server_url: str | None = None, fresh_session: bool = False):
         super().__init__()
-        self.title("StudentLife — Mạng Xã Hội Sinh Viên")
+        self.title("StudentLife — Mạng Xã Hội Sinh Viên (TCP Client)")
         self.geometry("1280x820")
         self.minsize(1000, 660)
         apply_social_theme(self)
 
-        self.url_var = tk.StringVar(value=DEFAULT_SERVER)
+        self._explicit_server_url = (initial_server_url or "").strip().rstrip("/")
+        self._fresh_session = bool(fresh_session)
+        self.url_var = tk.StringVar(value=self._explicit_server_url or DEFAULT_SERVER)
         self.status_lbl = ttk.Label(self, text="Chưa kiểm tra")  # compatibility ref
         self._active_key = "m08"
         self._active_nav_id = "sv_m08"
@@ -123,7 +125,11 @@ class MxhDesktopClient(ctk.CTk):
         self._current_user: dict | None = None
         self._modules_mounted = False
         self._conn_state: tuple[str, bool | None] = ("Server OK", True)
-        self._latest_update: UpdateInfo | None = None
+        self._server_online: bool | None = None
+        self._checking_server = False
+        self._last_page_sync: dict[str, float] = {}
+        self._heartbeat_after_id: str | None = None
+        self._autosync_after_id: str | None = None
 
         self._pages: dict[str, tk.Widget] = {}
         self._student_nav_entries: dict[str, tuple[FlatButton, ctk.CTkFrame, str, str | None]] = {}
@@ -136,19 +142,26 @@ class MxhDesktopClient(ctk.CTk):
             get_server_url=self.get_server_url,
             on_authenticated=self._handle_gate_authenticated,
             on_open_settings=self._open_server_settings,
-            on_open_update=self._open_update_dialog,
         )
         self.workspace = ctk.CTkFrame(self, fg_color=PALETTE["bg_app"], corner_radius=0)
 
         self._build_workspace()
+        self.toast = ToastBanner(self)
 
         self.auth_gate.pack(fill="both", expand=True)
-        self._health_after_id = self.after(200, self.check_server)
-        self._update_after_id = self.after(1500, lambda: self.check_for_updates(silent=True))
+        self._health_after_id = self.after(200, lambda: self.check_server(silent=False))
+        self._restore_after_id = self.after(320, self._try_restore_saved_session)
+        self._autosync_after_id = self.after(60_000, self._background_sync_tick)
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def destroy(self) -> None:
-        for attr in ("_health_after_id", "_update_after_id"):
+        for attr in (
+            "_health_after_id",
+            "_heartbeat_after_id",
+            "_autosync_after_id",
+            "_restore_after_id",
+            "_update_after_id",
+        ):
             aid = getattr(self, attr, None)
             if aid:
                 try:
@@ -156,8 +169,74 @@ class MxhDesktopClient(ctk.CTk):
                 except tk.TclError:
                     pass
                 setattr(self, attr, None)
+        for aid in getattr(self, "_stagger_after_ids", []):
+            try:
+                self.after_cancel(aid)
+            except tk.TclError:
+                pass
+        self._stagger_after_ids = []
         release_tk_variables(self)
         super().destroy()
+
+    def show_toast(
+        self,
+        title: str,
+        message: str,
+        *,
+        accent: str | None = None,
+        on_click=None,
+    ) -> None:
+        try:
+            if self.winfo_exists() and hasattr(self, "toast"):
+                self.toast.show_toast(title, message, accent=accent, on_click=on_click)
+        except tk.TclError:
+            pass
+
+    def _try_restore_saved_session(self) -> None:
+        """Restore saved Remember Me session automatically if token is still valid."""
+        if self._access_token or self._fresh_session:
+            return
+        saved = load_local_session()
+        if not saved or not saved.get("access_token"):
+            return
+        saved_url = (saved.get("server_url") or "").strip().rstrip("/")
+        current_url = self.get_server_url()
+        if saved_url:
+            try:
+                h, p = parse_server_addr(saved_url)
+                saved_url = f"{h}:{p}"
+            except ValueError:
+                return
+        if self._explicit_server_url:
+            if saved_url and saved_url != self._explicit_server_url:
+                return
+        elif saved_url and saved_url != current_url:
+            self.url_var.set(saved_url)
+        tok = str(saved["access_token"]).strip()
+        portal_mode = "admin" if saved.get("portal_mode") == "admin" else "student"
+        base = self.get_server_url()
+
+        def on_done(res):
+            if not self.winfo_exists() or self._access_token:
+                return
+            status, data = res
+            user = data.get("user") if isinstance(data, dict) else None
+            if status == 200 and isinstance(user, dict):
+                role = user.get("VaiTro", "SinhVien")
+                if portal_mode == "admin" and role != "QuanTriVien":
+                    clear_local_session()
+                    return
+                self._handle_gate_authenticated({"access_token": tok, "user": user}, portal_mode)
+                name = user.get("HoTen") or user.get("Email") or ""
+                self.show_toast(
+                    "Đã khôi phục phiên đăng nhập",
+                    f"Chào mừng trở lại, {name}.",
+                    accent=PALETTE["admin_accent"] if role == "QuanTriVien" else PALETTE["student_accent"],
+                )
+            elif status in (401, 403):
+                clear_local_session()
+
+        run_async_tk(self, lambda: tcp_command(base, "M01", "USER_ME", token=tok, retries=2), on_done)
 
     def _build_workspace(self) -> None:
         # Full-height Role-Adaptive Sidebar (Light for Student / Dark Midnight Slate for Admin)
@@ -359,21 +438,6 @@ class MxhDesktopClient(ctk.CTk):
             width=96,
         )
         self.notif_btn.pack(side="left")
-
-        # Update pill (hidden until a newer version is available on GitHub / Server)
-        self.update_btn = FlatButton(
-            right_controls,
-            "↑ Cập nhật mới",
-            self._open_update_dialog,
-            bg=PALETTE["success_bg"],
-            hover_bg="#DCFCE7",
-            fg=PALETTE["success"],
-            font=ui_font(12, "bold"),
-            border_color="#86EFAC",
-            corner_radius=999,
-            height=30,
-            width=116,
-        )
 
         ctk.CTkFrame(main_stage, fg_color=PALETTE["border"], height=1, corner_radius=0).pack(fill="x")
 
@@ -578,7 +642,7 @@ class MxhDesktopClient(ctk.CTk):
                     "get_server_url": self.get_server_url,
                     "on_logout": self.on_auth_logout,
                     "embedded_shell": True,
-                    "on_profile_updated": self._sync_topbar_user,
+                    "on_profile_updated": self._on_profile_updated,
                 },
             ),
         )
@@ -617,6 +681,7 @@ class MxhDesktopClient(ctk.CTk):
                     "server_url": base_url,
                     "token_provider": self.get_token,
                     "server_url_provider": self.get_server_url,
+                    "get_current_user": self.get_current_user,
                     "embedded_shell": True,
                 },
             ),
@@ -629,6 +694,7 @@ class MxhDesktopClient(ctk.CTk):
                     "server_url": base_url,
                     "token_provider": self.get_token,
                     "server_url_provider": self.get_server_url,
+                    "get_current_user": self.get_current_user,
                     "embedded_shell": True,
                 },
             ),
@@ -683,6 +749,7 @@ class MxhDesktopClient(ctk.CTk):
                     "server_url_provider": self.get_server_url,
                     "get_current_user": self.get_current_user,
                     "on_unread_count_changed": self._update_notification_badge,
+                    "on_realtime_toast": self._handle_realtime_toast,
                     "embedded_shell": True,
                 },
             ),
@@ -737,58 +804,7 @@ class MxhDesktopClient(ctk.CTk):
             self,
             self.url_var,
             self._on_server_url_changed,
-            on_check_update=lambda: self.check_for_updates(silent=False),
         )
-
-    def check_for_updates(self, *, silent: bool = True) -> None:
-        """Check GitHub main branch & Server /api/version asynchronously for updates."""
-        server_url = self.get_server_url()
-
-        def worker() -> UpdateInfo:
-            return check_for_update(server_url=server_url)
-
-        def apply(info: UpdateInfo) -> None:
-            if not self.winfo_exists():
-                return
-            self._latest_update = info
-            if info.has_update:
-                self.auth_gate.show_update_available(info)
-                if self.update_btn.winfo_manager() != "pack":
-                    self.update_btn.pack(side="left", padx=(8, 0))
-                if not silent:
-                    self._open_update_dialog()
-            else:
-                self.auth_gate.show_update_available(None)
-                self.update_btn.pack_forget()
-                if not silent:
-                    if info.error:
-                        messagebox.showwarning("Kiểm tra cập nhật", info.error)
-                    else:
-                        tag = f"v{APP_VERSION}" + (f" ({info.short_current_sha})" if info.short_current_sha else "")
-                        messagebox.showinfo("Ứng dụng đã mới nhất", f"Bạn đang sử dụng phiên bản mới nhất ({tag}).")
-
-        run_async_tk(self, worker, apply)
-
-    def _open_update_dialog(self) -> None:
-        info = self._latest_update
-        if info is None or not info.has_update:
-            self.check_for_updates(silent=False)
-            return
-        UpdateDialog(self, info, on_restart_requested=self._restart_after_update)
-
-    def _restart_after_update(self) -> None:
-        m09 = getattr(self, "m09", None)
-        close_ws = getattr(m09, "close_websocket", None)
-        if callable(close_ws):
-            try:
-                close_ws()
-            except Exception:
-                pass
-        try:
-            launch_restarted_client()
-        except Exception as exc:
-            messagebox.showerror("Không thể tự khởi động lại", f"Vui lòng mở lại ứng dụng thủ công.\nChi tiết: {exc}")
-            return
         self.destroy()
 
     def _update_notification_badge(self, unread_count: int) -> None:
@@ -822,6 +838,26 @@ class MxhDesktopClient(ctk.CTk):
         opener = getattr(self.m09, "open_conversation", None)
         if callable(opener):
             opener(target_type, int(target_id), label)
+
+    def _handle_realtime_toast(
+        self,
+        title: str,
+        message: str,
+        *,
+        target_type: str | None = None,
+        target_id: int | None = None,
+        target_label: str = "",
+    ) -> None:
+        """Show a floating toast when a live WS message/notification arrives off-screen."""
+        if not self._access_token:
+            return
+        if target_type and target_id is not None:
+            on_click = lambda tt=target_type, tid=int(target_id), lbl=target_label: self.open_chat_with(tt, tid, lbl)
+            accent = PALETTE["student_accent"]
+        else:
+            on_click = self._open_notifications_page
+            accent = PALETTE["rose"]
+        self.show_toast(title, message, accent=accent, on_click=on_click)
 
     def _open_notifications_page(self) -> None:
         if not self._modules_mounted:
@@ -909,7 +945,14 @@ class MxhDesktopClient(ctk.CTk):
         self.page_sub_lbl.configure(text=subtitle)
 
         # Deep-link into specific sub-views cleanly
-        if key == "m10":
+        if key == "m08":
+            show_sec = getattr(self.m08, "show_section", None)
+            if callable(show_sec) and subtab in {"feed", "my_posts", "privacy"}:
+                try:
+                    show_sec(subtab)
+                except Exception:
+                    pass
+        elif key == "m10":
             selector = getattr(self.m10, "select_tab", None)
             if callable(selector) and subtab in {"users", "reports", "m02", "m07"}:
                 try:
@@ -924,7 +967,6 @@ class MxhDesktopClient(ctk.CTk):
         elif key == "m02" and is_admin:
             try:
                 self.m02.notebook.select(self.m02.admin_tab)
-                self.m02.load_admin_list()
             except Exception:
                 pass
         elif key == "m07" and is_admin:
@@ -934,6 +976,10 @@ class MxhDesktopClient(ctk.CTk):
                     show_sec("admin")
                 except Exception:
                     pass
+
+        # Silent stale-while-revalidate sync when switching tabs (cached UI shows instantly, fresh data updates in background)
+        if self._access_token:
+            self._sync_page_data(key, subtab=subtab, force=False)
 
     def _sync_topbar_user(self, user: dict | None) -> None:
         if not isinstance(user, dict):
@@ -972,6 +1018,22 @@ class MxhDesktopClient(ctk.CTk):
                 text_color=PALETTE["student_text"],
             )
 
+    def _on_profile_updated(self, user: dict | None) -> None:
+        """Sync topbar + cross-module student context (M08 rail, communities, privacy) after M01 save."""
+        self._sync_topbar_user(user)
+        if not self._modules_mounted or not self._access_token:
+            return
+        for fn in (
+            getattr(self.m08, "_refresh_rail_context", None),
+            getattr(self.m08, "_load_communities", None),
+            getattr(self.m08, "load_privacy", None),
+        ):
+            if callable(fn):
+                try:
+                    fn()
+                except Exception:
+                    pass
+
     def _handle_gate_authenticated(self, data: dict, portal_mode: str) -> None:
         self._access_token = data.get("access_token", "")
         self._current_user = data.get("user")
@@ -1006,20 +1068,64 @@ class MxhDesktopClient(ctk.CTk):
         target_page = preferred_page or ("m10" if role == "QuanTriVien" else "m08")
         if target_page == "m10" and role != "QuanTriVien":
             target_page = "m08"
-        default_subtab = "reports" if target_page == "m10" else None
+        default_subtab = "reports" if target_page == "m10" else ("feed" if target_page == "m08" else None)
         self._select_page(target_page, subtab=default_subtab)
         self._notify_session_changed()
 
     def _notify_session_changed(self) -> None:
         if not self._modules_mounted:
             return
-        for tab in self._pages.values():
+        # Hủy các lịch nạp nền cũ nếu đổi phiên nhanh
+        for aid in getattr(self, "_stagger_after_ids", []):
+            try:
+                self.after_cancel(aid)
+            except tk.TclError:
+                pass
+        self._stagger_after_ids: list[str] = []
+
+        if not self._access_token:
+            self._last_page_sync = {}
+            for tab in self._pages.values():
+                hook = getattr(tab, "on_session_changed", None)
+                if callable(hook):
+                    try:
+                        hook()
+                    except Exception:
+                        pass
+            return
+
+        now = time.monotonic()
+        self._last_page_sync = {k: now for k in self._pages}
+
+        # Nạp ngay lập tức tab đang mở + kênh Realtime M09 để tránh nghẽn đồng thời
+        priority_keys: list[str] = []
+        for pk in (self._active_key, "m09"):
+            if pk in self._pages and pk not in priority_keys:
+                priority_keys.append(pk)
+
+        def _invoke_hook(page_key: str) -> None:
+            if not self.winfo_exists() or not self._access_token:
+                return
+            tab = self._pages.get(page_key)
             hook = getattr(tab, "on_session_changed", None)
             if callable(hook):
                 try:
                     hook()
+                    self._last_page_sync[page_key] = time.monotonic()
                 except Exception:
                     pass
+
+        for pk in priority_keys:
+            _invoke_hook(pk)
+
+        # Nạp trước các tab còn lại giãn nhịp nhẹ ở nền để khi chuyển tab dữ liệu có sẵn ngay (0 ms)
+        other_keys = [k for k in self._pages.keys() if k not in priority_keys]
+        for idx, k in enumerate(other_keys, start=1):
+            try:
+                aid = self.after(idx * 220, lambda page_key=k: _invoke_hook(page_key))
+                self._stagger_after_ids.append(aid)
+            except tk.TclError:
+                pass
 
     def _handle_topbar_logout(self) -> None:
         tok = self.get_token()
@@ -1033,11 +1139,12 @@ class MxhDesktopClient(ctk.CTk):
         self.on_auth_logout()
         if tok:
             threading.Thread(
-                target=lambda: http_json(f"{base}/api/m01/auth/logout", "POST", {}, token=tok),
+                target=lambda: tcp_command(base, "M01", "AUTH_LOGOUT", {}, token=tok),
                 daemon=True,
             ).start()
 
     def on_auth_logout(self) -> None:
+        clear_local_session()
         self._access_token = ""
         self._current_user = None
         self._current_role = "SinhVien"
@@ -1074,31 +1181,158 @@ class MxhDesktopClient(ctk.CTk):
                 pass
         self.destroy()
 
-    def check_server(self) -> None:
-        url = self.get_server_url() + "/health"
-        self.auth_gate.set_connection_badge("Đang kiểm tra máy chủ...", None)
+    def _sync_page_data(self, key: str, *, subtab: str | None = None, force: bool = False, min_interval: float = 30.0) -> None:
+        """Silently refresh the specified module's data in background without blocking UI."""
+        if not self._modules_mounted or not self._access_token or key not in self._pages:
+            return
+        now = time.monotonic()
+        sync_key = f"{key}:{subtab or ''}"
+        last = self._last_page_sync.get(sync_key, self._last_page_sync.get(key, 0.0))
+        if not force and (now - last) < min_interval:
+            return
+        self._last_page_sync[sync_key] = now
+        self._last_page_sync[key] = now
+
+        is_admin = self._is_admin_workspace()
+        try:
+            if key == "m01":
+                refresh_prof = getattr(self.m01, "_handle_refresh_profile", None)
+                if callable(refresh_prof):
+                    refresh_prof(silent=True)
+            elif key == "m08":
+                if subtab == "my_posts":
+                    self.m08.refresh_my_posts()
+                else:
+                    self.m08.refresh_feed()
+            elif key == "m03":
+                self.m03.refresh_all()
+            elif key == "m04":
+                self.m04.refresh_documents()
+            elif key == "m05":
+                self.m05.refresh_questions()
+            elif key == "m06":
+                self.m06.load_initial_data()
+            elif key == "m07":
+                if is_admin:
+                    self.m07.load_admin_news()
+                else:
+                    self.m07.load_student_news()
+                load_perms = getattr(self.m07, "load_my_permissions", None)
+                if callable(load_perms):
+                    load_perms()
+            elif key == "m02":
+                self.m02.refresh_browser()
+                if is_admin:
+                    self.m02.load_admin_list()
+            elif key == "m09":
+                self.m09.load_inbox()
+                self.m09.load_notifications()
+                ensure_ws = getattr(self.m09, "ensure_connected", None)
+                if callable(ensure_ws):
+                    ensure_ws()
+            elif key == "m10" and is_admin:
+                self.m10.refresh_all()
+        except Exception:
+            pass
+
+    def _is_user_typing(self) -> bool:
+        try:
+            focused = self.focus_get()
+            return isinstance(focused, (tk.Entry, tk.Text))
+        except Exception:
+            return False
+
+    def _background_sync_tick(self) -> None:
+        """Periodic silent sync for the active view & TCP Realtime stream health without disturbing typing."""
+        self._autosync_after_id = None
+        if not self.winfo_exists():
+            return
+        try:
+            if self._access_token and self._modules_mounted and self._server_online is not False:
+                ensure_ws = getattr(getattr(self, "m09", None), "ensure_connected", None)
+                if callable(ensure_ws):
+                    ensure_ws()
+                # Skip rebuilding active list views while user is actively typing in an input/textbox
+                if not self._is_user_typing() and self._active_key in {"m04", "m05", "m06", "m07", "m09", "m10"}:
+                    self._sync_page_data(self._active_key, force=False, min_interval=45.0)
+                elif self._active_key == "m08":
+                    # Quietly sync notifications count without disrupting half-typed inline comments
+                    try:
+                        self.m09.load_notifications()
+                    except Exception:
+                        pass
+        finally:
+            if self.winfo_exists():
+                self._autosync_after_id = self.after(60_000, self._background_sync_tick)
+
+    def _schedule_next_heartbeat(self, ok: bool) -> None:
+        if self._heartbeat_after_id:
+            try:
+                self.after_cancel(self._heartbeat_after_id)
+            except tk.TclError:
+                pass
+            self._heartbeat_after_id = None
+        if not self.winfo_exists():
+            return
+        # Healthy -> 45s keep-alive (keeps Render awake); Offline -> 6s rapid auto-reconnect
+        delay_ms = 45_000 if ok else 6_000
+        self._heartbeat_after_id = self.after(delay_ms, lambda: self.check_server(silent=True))
+
+    def check_server(self, *, silent: bool = False) -> None:
+        if self._checking_server:
+            return
+        self._checking_server = True
+        server_addr = self.get_server_url()
+        if not silent:
+            self.auth_gate.set_connection_badge("Đang kết nối TCP Server...", None)
+            self._apply_ws_conn_badge("Đang kết nối TCP...", None)
 
         def worker() -> tuple[str, bool, str]:
             try:
-                with urllib.request.urlopen(url, timeout=15) as resp:
-                    data = json.loads(resp.read().decode("utf-8"))
+                status, data = tcp_send_command(server_addr, "SYS", "HEALTH", timeout=12.0, retries=0)
+                if status != 200:
+                    raise RuntimeError(data.get("detail") or f"Lỗi TCP ({status})")
                 db_ok = (data.get("db_status") or {}).get("connected")
                 tables = (data.get("db_status") or {}).get("tables", 18)
-                short_txt = f"Server OK ({tables} bảng)" if db_ok else "Server OK"
-                return f"Kết nối OK ({data.get('database')})", True, short_txt
+                short_txt = f"TCP OK ({tables} bảng)" if db_ok else "TCP OK (Chưa gắn DB)"
+                return f"Kết nối TCP {server_addr} ({data.get('database')})", True, short_txt
             except Exception as exc:
-                return f"Lỗi: {exc}", False, "Mất kết nối máy chủ"
+                return f"Lỗi TCP: {exc}", False, "Chưa bật TCP Server"
 
         def apply(res: tuple[str, bool, str]) -> None:
+            self._checking_server = False
             compat_txt, ok, badge_txt = res
-            if self.winfo_exists():
-                self.status_lbl.config(text=compat_txt)
-                self.auth_gate.set_connection_badge(badge_txt, ok)
-                self._apply_ws_conn_badge(badge_txt, ok)
+            if not self.winfo_exists():
+                return
+            was_offline = self._server_online is False
+            self._server_online = ok
+            self.status_lbl.config(text=compat_txt)
+            self.auth_gate.set_connection_badge(badge_txt, ok)
+            self._apply_ws_conn_badge(badge_txt, ok)
+
+            if ok and was_offline:
+                # Auto-recover everything seamlessly once server comes back online
+                if not self._access_token:
+                    self._try_restore_saved_session()
+                elif self._modules_mounted:
+                    ensure_ws = getattr(getattr(self, "m09", None), "ensure_connected", None)
+                    if callable(ensure_ws):
+                        ensure_ws()
+                    self._sync_page_data(self._active_key, force=True)
+                    self.show_toast(
+                        "Đã kết nối lại máy chủ",
+                        "Dữ liệu và tin nhắn realtime đã được tự động đồng bộ.",
+                        accent=PALETTE["success"],
+                    )
+            self._schedule_next_heartbeat(ok)
 
         run_async_tk(self, worker, apply)
 
 
 if __name__ == "__main__":
-    app = MxhDesktopClient()
+    parser = argparse.ArgumentParser(description="StudentLife Standalone TCP Desktop Client")
+    parser.add_argument("--server", dest="server_url", default=None, help="Địa chỉ IP:Port của Máy chủ TCP (vd: 127.0.0.1:9000)")
+    parser.add_argument("--fresh", action="store_true", help="Không tự khôi phục phiên đã lưu (để mở nhiều tài khoản cùng lúc)")
+    args, _unknown = parser.parse_known_args()
+    app = MxhDesktopClient(initial_server_url=args.server_url, fresh_session=args.fresh)
     app.mainloop()

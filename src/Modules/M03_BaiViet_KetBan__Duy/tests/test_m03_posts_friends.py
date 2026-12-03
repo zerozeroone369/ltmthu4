@@ -6,13 +6,11 @@ import tkinter as tk
 from datetime import UTC, datetime
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from src.Modules.M03_BaiViet_KetBan__Duy.Controllers.m03_controller import router
 from src.Modules.M03_BaiViet_KetBan__Duy.Models import m03_model
 from src.Modules.M03_BaiViet_KetBan__Duy.Views.m03_view import Module03View
 from src.Shared.middlewares import auth_middleware
+from src.Shared.tcp_test_client import TCPTestClient
 
 
 class FakeM03Repo:
@@ -310,13 +308,12 @@ def m03_env(monkeypatch):
     ):
         monkeypatch.setattr(m03_model, attr, getattr(repo, attr))
 
-    app = FastAPI()
-    app.include_router(router)
     tokens = {
         uid: auth_middleware.create_access_token(uid, repo.users[uid]["Email"], "SinhVien")[0]
         for uid in (1, 2, 3)
     }
-    return TestClient(app), repo, tokens
+    with TCPTestClient() as client:
+        yield client, repo, tokens
 
 
 def test_post_crud_author_ownership_likes_and_comments(m03_env):
@@ -445,17 +442,14 @@ def test_friends_two_way_privacy_and_block_visibility(m03_env):
     assert client.get(f"/api/m03/posts/{p2}", headers=h1).status_code == 404
 
 
-def test_pagination_skips_filtered_private_posts_and_async_routes(m03_env):
+def test_pagination_skips_filtered_private_posts_and_tcp_handler(m03_env):
     import inspect
     from src.Modules.M03_BaiViet_KetBan__Duy.Controllers import m03_controller
 
-    for fn in (
-        m03_controller.add_comment,
-        m03_controller.toggle_like,
-        m03_controller.send_friend_request,
-        m03_controller.respond_friend_request,
-    ):
-        assert inspect.iscoroutinefunction(fn)
+    assert callable(m03_controller.handle_command)
+    assert not inspect.iscoroutinefunction(m03_controller.handle_command)
+    for required_action in ("COMMENT_CREATE", "POST_LIKE", "FRIEND_REQUEST", "FRIEND_RESPOND"):
+        assert required_action in m03_controller.ACTIONS
 
     client, _, tokens = m03_env
     h1 = {"Authorization": f"Bearer {tokens[1]}"}
@@ -479,7 +473,7 @@ def test_module03_tkinter_view_smoke():
     except tk.TclError:
         pytest.skip("No GUI display available")
     root.withdraw()
-    view = Module03View(root, server_url="http://127.0.0.1:8000")
+    view = Module03View(root, server_url="127.0.0.1:9000")
     assert len(view.notebook.tabs()) == 2
 
     # Selecting a post syncs post_comm_cb to its MaCongDong; clearing resets selection & meta
@@ -512,6 +506,57 @@ def test_module03_tkinter_view_smoke():
     assert view._selected_post_id is None
     assert view.comments_list.size() == 0
     assert "Chọn một bài viết" in view.post_meta_lbl.cget("text")
+    assert view.post_text.cget("bg") == "#FFFFFF"
+
+    # Owner-only permissions & "Bài viết của tôi" filter
+    view._get_current_user = lambda: {"MaNguoiDung": 1, "HoTen": "Nguyễn Duy"}
+    view._all_posts = [
+        {"MaBaiViet": 10, "MaNguoiDung": 1, "MaCongDong": 5, "DanhMuc": "HocTap", "NoiDung": "Bài của Duy", "TenTacGia": "Nguyễn Duy", "TenCongDong": "Lớp D22", "SoLuotThich": 1, "SoBinhLuan": 0},
+        {"MaBaiViet": 11, "MaNguoiDung": 2, "MaCongDong": 5, "DanhMuc": "ChiaSe", "NoiDung": "Bài của Huy", "TenTacGia": "Minh Huy", "TenCongDong": "Lớp D22", "SoLuotThich": 2, "SoBinhLuan": 1},
+    ]
+    view._render_posts_tree()
+    assert len(view.posts_tree.get_children()) == 2
+
+    # Selecting other user's post disables Edit/Delete buttons
+    view.posts_tree.selection_set("11")
+    view._on_select_post()
+    assert view.btn_delete_post.cget("state") == "disabled"
+    assert view.btn_update_post.cget("state") == "disabled"
+
+    # Selecting own post enables Edit/Delete buttons
+    view.posts_tree.selection_set("10")
+    view._on_select_post()
+    assert view.btn_delete_post.cget("state") == "normal"
+    assert view.btn_update_post.cget("state") == "normal"
+
+    # Switching to "Bài viết của tôi" filters strictly to user 1's posts
+    view.set_posts_scope("mine")
+    assert view.posts_tree.get_children() == ("10",)
+
+    # Unsaved draft in post_text is preserved when clicking another user's post
+    view._clear_post_form()
+    view.set_posts_scope("all")
+    view.post_text.insert("1.0", "Bản nháp đang viết dở")
+    view.posts_tree.selection_set("11")
+    view._on_select_post()
+    assert view.post_text.get("1.0", "end").strip() == "Bản nháp đang viết dở"
 
     root.update_idletasks()
     root.destroy()
+
+
+def test_posts_mine_filter_returns_only_own_posts(m03_env):
+    client, _repo, tokens = m03_env
+    h1 = {"Authorization": f"Bearer {tokens[1]}"}
+    h2 = {"Authorization": f"Bearer {tokens[2]}"}
+
+    p1 = client.post("/api/m03/posts", headers=h1, json={"cong_dong_id": 5, "danh_muc": "HocTap", "noi_dung": "Bài của Duy"}).json()["post"]["MaBaiViet"]
+    p2 = client.post("/api/m03/posts", headers=h2, json={"cong_dong_id": 5, "danh_muc": "ChiaSe", "noi_dung": "Bài của Huy"}).json()["post"]["MaBaiViet"]
+
+    all_ids = [p["MaBaiViet"] for p in client.get("/api/m03/posts", headers=h2).json()["items"]]
+    assert p1 in all_ids and p2 in all_ids
+
+    mine_resp = client.get("/api/m03/posts", headers=h2, params={"mine": "true"})
+    assert mine_resp.status_code == 200
+    mine_ids = [p["MaBaiViet"] for p in mine_resp.json()["items"]]
+    assert mine_ids == [p2]

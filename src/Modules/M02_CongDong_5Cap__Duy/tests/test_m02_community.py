@@ -4,14 +4,12 @@ from __future__ import annotations
 import tkinter as tk
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from src.Modules.M02_CongDong_5Cap__Duy.Controllers.m02_controller import router
 from src.Modules.M02_CongDong_5Cap__Duy.Models import m02_model
 from src.Modules.M02_CongDong_5Cap__Duy.Views.m02_view import Module02View
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
 from src.Shared.middlewares import auth_middleware
+from src.Shared.tcp_test_client import TCPTestClient
 
 
 class FakeM02Repo:
@@ -183,11 +181,10 @@ def m02_env(monkeypatch):
     ):
         monkeypatch.setattr(m02_model, attr, getattr(repo, attr))
 
-    app = FastAPI()
-    app.include_router(router)
     admin_tok, _ = auth_middleware.create_access_token(1, "admin@dau.edu.vn", "QuanTriVien")
     sv_tok, _ = auth_middleware.create_access_token(2, "duy@dau.edu.vn", "SinhVien")
-    return TestClient(app), repo, admin_tok, sv_tok
+    with TCPTestClient() as client:
+        yield client, repo, admin_tok, sv_tok
 
 
 def test_cascading_queries_chain_and_tree(m02_env):
@@ -297,8 +294,8 @@ def test_module02_tkinter_and_m10_embedding_smoke():
         pytest.skip("No GUI display available")
     root.withdraw()
 
-    m10 = Module10View(root, server_url="http://127.0.0.1:8000", get_token=lambda: "inherited-admin-jwt")
-    m02_standalone = Module02View(root, server_url="http://127.0.0.1:8000")
+    m10 = Module10View(root, server_url="127.0.0.1:9000", get_token=lambda: "inherited-admin-jwt")
+    m02_standalone = Module02View(root, server_url="127.0.0.1:9000")
     embedded = [w for w in m10.m02_tab.winfo_children() if isinstance(w, Module02View)]
     assert len(embedded) == 1
     assert embedded[0]._token() == "inherited-admin-jwt"
@@ -336,7 +333,7 @@ def test_module02_preserves_missing_parent_on_edit():
     except tk.TclError:
         pytest.skip("No GUI display available")
     root.withdraw()
-    view = Module02View(root, server_url="http://127.0.0.1:8000")
+    view = Module02View(root, server_url="127.0.0.1:9000")
     # Active KhoaHoc #10 and Lop #20 whose parent KhoaHoc #99 is inactive / not in active tree
     view._all_items_by_id = {
         10: {"MaCongDong": 10, "CapDo": "KhoaHoc", "KyHieu": "K2022", "TenCongDong": "Khóa 2022", "MaCongDongCha": 3, "TrangThai": "DangHoatDong"},

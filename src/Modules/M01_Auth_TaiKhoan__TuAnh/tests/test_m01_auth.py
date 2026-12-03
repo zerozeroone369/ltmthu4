@@ -5,13 +5,11 @@ import tkinter as tk
 from datetime import UTC, datetime, timedelta
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from src.Modules.M01_Auth_TaiKhoan__TuAnh.Controllers.m01_controller import router
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Models import m01_model
 from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.m01_view import Module01View
 from src.Shared.middlewares import auth_middleware
+from src.Shared.tcp_test_client import TCPTestClient
 
 
 class FakeM01Repo:
@@ -159,9 +157,8 @@ def m01_env(monkeypatch):
 
     monkeypatch.setattr(auth_middleware, "fetch_active_user_auth_state", _auth_state)
 
-    app = FastAPI()
-    app.include_router(router)
-    return TestClient(app), repo
+    with TCPTestClient() as client:
+        yield client, repo
 
 
 def test_register_forces_student_role_hashes_password_and_validates_class(m01_env):
@@ -360,17 +357,17 @@ def test_module01_tkinter_view_smoke():
     except tk.TclError:
         pytest.skip("No GUI display available")
     root.withdraw()
-    root.url_var = tk.StringVar(value="https://example.onrender.com/")
+    root.url_var = tk.StringVar(value="192.168.1.50:9000/")
     notebook_like = tk.Frame(root)
     logged_out_calls = []
     view = Module01View(
         notebook_like,
-        server_url="http://127.0.0.1:8000",
+        server_url="127.0.0.1:9000",
         on_logout=lambda: logged_out_calls.append(True),
     )
     assert len(view.notebook.tabs()) == 6
     # Ancestor url_var lookup works when get_server_url is not passed
-    assert view.get_server_url() == "https://example.onrender.com"
+    assert view.get_server_url() == "192.168.1.50:9000"
 
     # prof_cascade must not auto-select index 0 when MaLop=None / auto_select=False
     view._set_status("Đăng nhập thành công.", False)
@@ -384,7 +381,7 @@ def test_module01_tkinter_view_smoke():
     assert view.feedback_lbl.cget("text") == "Đăng nhập thành công."
 
     # Explicit get_server_url callback takes precedence
-    view2 = Module01View(notebook_like, server_url="http://127.0.0.1:8000", get_server_url=lambda: "http://localhost:9000/")
-    assert view2.get_server_url() == "http://localhost:9000"
+    view2 = Module01View(notebook_like, server_url="127.0.0.1:9000", get_server_url=lambda: "localhost:9000/")
+    assert view2.get_server_url() == "localhost:9000"
     root.update_idletasks()
     root.destroy()

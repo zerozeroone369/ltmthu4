@@ -1,42 +1,15 @@
-"""Shared Tkinter UI helpers (session discovery, quick auth bar, HTTP client) for M06 & M07."""
+"""Shared Tkinter UI helpers (session discovery, quick auth bar, TCP helper) for M06 & M07."""
 from __future__ import annotations
 
-import http.client
-import threading
 import tkinter as tk
-import urllib.error
 from tkinter import ttk
 
-from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import http_json
+from src.Shared.tcp_protocol import DEFAULT_SERVER_ADDR
+from src.Shared.tcp_view_client import run_async_tk, tcp_command
 
 
-def run_async_tk(widget: tk.Misc, fn, on_done) -> None:
-    """Run blocking network call in a daemon thread and safely schedule callback on Tk main loop."""
-
-    def worker():
-        try:
-            result = fn()
-        except (urllib.error.URLError, http.client.HTTPException, OSError, ValueError) as exc:
-            result = (0, {"detail": f"Lỗi kết nối Server: {exc}"})
-
-        def finish():
-            try:
-                if widget.winfo_exists():
-                    on_done(result)
-            except (tk.TclError, RuntimeError):
-                pass
-
-        try:
-            if widget.winfo_exists():
-                widget.after(0, finish)
-        except (tk.TclError, RuntimeError):
-            pass
-
-    threading.Thread(target=worker, daemon=True).start()
-
-
-def resolve_server_url(widget: tk.Misc, fallback: str = "http://127.0.0.1:8000") -> str:
-    """Resolve active Server URL by walking up parent/master callbacks or url_var."""
+def resolve_server_url(widget: tk.Misc, fallback: str = DEFAULT_SERVER_ADDR) -> str:
+    """Resolve active TCP Server IP:Port by walking up parent/master callbacks or url_var."""
     cur: tk.Misc | None = widget
     while cur is not None:
         for attr in ("_get_server_url_cb", "get_server_url", "_server_url"):
@@ -51,7 +24,7 @@ def resolve_server_url(widget: tk.Misc, fallback: str = "http://127.0.0.1:8000")
             if val:
                 return val
         cur = getattr(cur, "master", None)
-    return (fallback or "http://127.0.0.1:8000").strip().rstrip("/")
+    return (fallback or DEFAULT_SERVER_ADDR).strip().rstrip("/")
 
 
 def resolve_auth_token(widget: tk.Misc, local_token: str = "") -> str:
@@ -121,13 +94,13 @@ class QuickAuthBar(ttk.LabelFrame):
                     self._on_login(self.token, self.user)
             else:
                 self.info_lbl.config(
-                    text=data.get("detail", f"Đăng nhập thất bại (HTTP {status})."),
+                    text=data.get("detail", f"Đăng nhập thất bại (mã {status})."),
                     foreground="#dc2626",
                 )
 
         run_async_tk(
             self,
-            lambda: http_json(f"{base}/api/m01/auth/login", "POST", {"email": email, "password": pw}),
+            lambda: tcp_command(base, "M01", "AUTH_LOGIN", {"email": email, "password": pw}),
             on_done,
         )
 
@@ -198,19 +171,19 @@ def format_short_dt(value: object) -> str:
     return text[:16].replace("T", " ")
 
 
-def format_api_error(status: int, data: dict, server_url: str, fallback: str) -> str:
-    """Return actionable Vietnamese error text for HTTP failures."""
+def format_tcp_error(status: int, data: dict, server_url: str, fallback: str) -> str:
+    """Trả về thông báo lỗi tiếng Việt dễ hiểu khi gói lệnh TCP thất bại."""
     detail = str((data or {}).get("detail") or "").strip()
     if status == 404 and detail in ("Not Found", ""):
-        return f"Không tìm thấy API trên server {server_url} (404 Not Found). Hãy kiểm tra lại server đang chạy."
-    return detail or f"{fallback} (HTTP {status})."
+        return f"Không tìm thấy lệnh xử lý trên máy chủ TCP {server_url} (mã 404). Hãy kiểm tra máy chủ đang chạy."
+    return detail or f"{fallback} (mã {status})."
 
 
 def run_standalone_view(
     view_cls,
     title: str,
     geometry: str = "1120x690",
-    server_url: str = "http://127.0.0.1:8000",
+    server_url: str = "127.0.0.1:9000",
 ) -> None:
     """Launch a module Tkinter view standalone, connecting directly without extra server bars."""
     root = tk.Tk()

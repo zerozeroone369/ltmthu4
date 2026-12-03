@@ -1,12 +1,8 @@
 """Business logic cho M10: Quản trị Hệ thống & Kiểm duyệt Vi phạm (Nguyễn Ngô Tú Anh)."""
 from __future__ import annotations
 
-import asyncio
-
-from fastapi import HTTPException
-from fastapi.concurrency import run_in_threadpool
-
-from src.Shared.middlewares.auth_middleware import revoke_user_tokens
+from src.Shared.errors import AppError
+from src.Shared.middlewares.auth_middleware import invalidate_user_auth_cache, revoke_user_tokens
 from src.Shared.middlewares.realtime_helper import manager
 
 from ..Models import m10_model as model
@@ -17,13 +13,9 @@ _VALID_DECISIONS = {"BacBo", "AnNoiDung", "XoaMem", "KhoaTaiKhoan"}
 
 
 def _push_realtime_best_effort(notifications: list[dict]) -> None:
-    """Dispatch WebSocket notifications when running inside an active asyncio event loop."""
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
+    """Đẩy thông báo kiểm duyệt thời gian thực trực tiếp qua kênh TCP Socket."""
     for item in notifications:
-        loop.create_task(
+        try:
             manager.send_notification(
                 str(item["MaNguoiNhan"]),
                 "notification",
@@ -33,7 +25,8 @@ def _push_realtime_best_effort(notifications: list[dict]) -> None:
                     "link": item.get("LienKet"),
                 },
             )
-        )
+        except Exception:
+            pass
 
 
 def list_admin_users(
@@ -45,9 +38,9 @@ def list_admin_users(
     offset: int = 0,
 ) -> dict:
     if vai_tro and vai_tro not in _VALID_ROLES:
-        raise HTTPException(status_code=400, detail="Vai trò lọc không hợp lệ.")
+        raise AppError(status_code=400, detail="Vai trò lọc không hợp lệ.")
     if trang_thai and trang_thai not in _VALID_USER_STATUSES:
-        raise HTTPException(status_code=400, detail="Trạng thái lọc không hợp lệ.")
+        raise AppError(status_code=400, detail="Trạng thái lọc không hợp lệ.")
 
     data = model.list_users(
         search=search,
@@ -61,11 +54,11 @@ def list_admin_users(
 
 def set_user_lock_status(*, admin_id: int, target_user_id: int, trang_thai: str) -> dict:
     if trang_thai not in _VALID_USER_STATUSES:
-        raise HTTPException(status_code=400, detail="Trạng thái tài khoản phải là 'HoatDong' hoặc 'BiKhoa'.")
+        raise AppError(status_code=400, detail="Trạng thái tài khoản phải là 'HoatDong' hoặc 'BiKhoa'.")
 
     target = model.get_user_by_id(target_user_id)
     if not target:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+        raise AppError(status_code=404, detail="Không tìm thấy người dùng.")
 
     if (
         trang_thai == "BiKhoa"
@@ -74,23 +67,24 @@ def set_user_lock_status(*, admin_id: int, target_user_id: int, trang_thai: str)
         and model.count_active_admins() <= 1
     ):
         if target_user_id == admin_id:
-            raise HTTPException(status_code=400, detail="Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.")
-        raise HTTPException(
+            raise AppError(status_code=400, detail="Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.")
+        raise AppError(
             status_code=400,
             detail="Không thể khóa Quản trị viên cuối cùng đang hoạt động trong hệ thống.",
         )
     if trang_thai == "BiKhoa" and target_user_id == admin_id:
-        raise HTTPException(status_code=400, detail="Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.")
+        raise AppError(status_code=400, detail="Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.")
 
     try:
         updated = model.update_user_lock_status(target_user_id, trang_thai)
     except PermissionError as exc:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail="Không thể khóa Quản trị viên cuối cùng đang hoạt động trong hệ thống.",
         ) from exc
     if not updated:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+        raise AppError(status_code=404, detail="Không tìm thấy người dùng.")
+    invalidate_user_auth_cache(target_user_id)
     if trang_thai == "BiKhoa":
         revoke_user_tokens(target_user_id)
         manager.disconnect_user_sync(str(target_user_id))
@@ -104,11 +98,11 @@ def set_user_lock_status(*, admin_id: int, target_user_id: int, trang_thai: str)
 
 def change_user_role(*, admin_id: int, target_user_id: int, vai_tro: str) -> dict:
     if vai_tro not in _VALID_ROLES:
-        raise HTTPException(status_code=400, detail="Vai trò phải là 'SinhVien' hoặc 'QuanTriVien'.")
+        raise AppError(status_code=400, detail="Vai trò phải là 'SinhVien' hoặc 'QuanTriVien'.")
 
     target = model.get_user_by_id(target_user_id)
     if not target:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+        raise AppError(status_code=404, detail="Không tìm thấy người dùng.")
 
     if (
         target["VaiTro"] == "QuanTriVien"
@@ -116,7 +110,7 @@ def change_user_role(*, admin_id: int, target_user_id: int, vai_tro: str) -> dic
         and target["TrangThai"] == "HoatDong"
         and model.count_active_admins() <= 1
     ):
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail="Không thể thu hồi quyền của Quản trị viên cuối cùng đang hoạt động.",
         )
@@ -124,12 +118,13 @@ def change_user_role(*, admin_id: int, target_user_id: int, vai_tro: str) -> dic
     try:
         updated = model.update_user_role(target_user_id, vai_tro)
     except PermissionError as exc:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail="Không thể thu hồi quyền của Quản trị viên cuối cùng đang hoạt động.",
         ) from exc
     if not updated:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+        raise AppError(status_code=404, detail="Không tìm thấy người dùng.")
+    invalidate_user_auth_cache(target_user_id)
     return {
         "ok": True,
         "message": f"Đã cập nhật vai trò của {updated['HoTen']} thành {vai_tro}.",
@@ -146,19 +141,19 @@ def submit_report(
     chi_tiet: str | None = None,
 ) -> dict:
     if loai_noi_dung not in model.CONTENT_TARGETS:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"Loại nội dung phải thuộc {sorted(model.CONTENT_TARGETS)}.",
         )
     reason = ly_do.strip()
     if not reason:
-        raise HTTPException(status_code=400, detail="Vui lòng nhập lý do báo cáo.")
+        raise AppError(status_code=400, detail="Vui lòng nhập lý do báo cáo.")
 
     target = model.get_content_target(loai_noi_dung, id_noi_dung)
     if not target:
-        raise HTTPException(status_code=404, detail="Không tìm thấy nội dung hoặc tài khoản cần báo cáo.")
+        raise AppError(status_code=404, detail="Không tìm thấy nội dung hoặc tài khoản cần báo cáo.")
     if target.get("owner_id") is not None and int(target["owner_id"]) == int(reporter_id):
-        raise HTTPException(status_code=400, detail="Không thể tự báo cáo nội dung hoặc tài khoản của chính mình.")
+        raise AppError(status_code=400, detail="Không thể tự báo cáo nội dung hoặc tài khoản của chính mình.")
 
     detail_text = chi_tiet.strip() if chi_tiet and chi_tiet.strip() else None
     report = model.create_report(reporter_id, loai_noi_dung, id_noi_dung, reason, detail_text)
@@ -177,9 +172,9 @@ def list_admin_reports(
     offset: int = 0,
 ) -> dict:
     if trang_thai and trang_thai not in {"ChoDuyet", "DaXuLy", "TuChoi"}:
-        raise HTTPException(status_code=400, detail="Trạng thái báo cáo không hợp lệ.")
+        raise AppError(status_code=400, detail="Trạng thái báo cáo không hợp lệ.")
     if loai_noi_dung and loai_noi_dung not in model.CONTENT_TARGETS:
-        raise HTTPException(status_code=400, detail="Loại nội dung lọc không hợp lệ.")
+        raise AppError(status_code=400, detail="Loại nội dung lọc không hợp lệ.")
 
     data = model.list_reports(
         trang_thai=trang_thai,
@@ -215,16 +210,16 @@ def _moderate_report_db(
     ghi_chu_xu_ly: str | None = None,
 ) -> tuple[dict, list[dict]]:
     if quyet_dinh not in _VALID_DECISIONS:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"Quyết định xử lý phải thuộc {sorted(_VALID_DECISIONS)}.",
         )
 
     report = model.get_report_by_id(report_id)
     if not report:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn báo cáo vi phạm.")
+        raise AppError(status_code=404, detail="Không tìm thấy đơn báo cáo vi phạm.")
     if report["TrangThai"] != "ChoDuyet":
-        raise HTTPException(status_code=409, detail="Đơn báo cáo này đã được xử lý trước đó.")
+        raise AppError(status_code=409, detail="Đơn báo cáo này đã được xử lý trước đó.")
 
     loai = report["LoaiNoiDung"]
     target_id = int(report["IdNoiDung"])
@@ -240,28 +235,28 @@ def _moderate_report_db(
         report_status = "TuChoi"
     elif quyet_dinh in {"AnNoiDung", "XoaMem"}:
         if loai == "NguoiDung" or not meta.get("status_col"):
-            raise HTTPException(
+            raise AppError(
                 status_code=400,
                 detail=f"Loại '{loai}' không hỗ trợ {quyet_dinh}; vui lòng chọn 'BacBo' hoặc 'KhoaTaiKhoan'.",
             )
         if not target:
-            raise HTTPException(status_code=404, detail="Nội dung bị báo cáo không còn tồn tại.")
+            raise AppError(status_code=404, detail="Nội dung bị báo cáo không còn tồn tại.")
         content_status = "BiAn" if quyet_dinh == "AnNoiDung" else "DaXoa"
     elif quyet_dinh == "KhoaTaiKhoan":
         if not target or not target.get("owner_id"):
-            raise HTTPException(status_code=404, detail="Không xác định được tài khoản liên quan để khóa.")
+            raise AppError(status_code=404, detail="Không xác định được tài khoản liên quan để khóa.")
         owner_id = int(target["owner_id"])
         owner = model.get_user_by_id(owner_id)
         if not owner:
-            raise HTTPException(status_code=404, detail="Tài khoản vi phạm không còn tồn tại.")
+            raise AppError(status_code=404, detail="Tài khoản vi phạm không còn tồn tại.")
         if owner_id == admin_id:
-            raise HTTPException(status_code=400, detail="Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.")
+            raise AppError(status_code=400, detail="Không thể tự khóa tài khoản Quản trị viên đang đăng nhập.")
         if (
             owner["VaiTro"] == "QuanTriVien"
             and owner["TrangThai"] == "HoatDong"
             and model.count_active_admins() <= 1
         ):
-            raise HTTPException(
+            raise AppError(
                 status_code=400,
                 detail="Không thể khóa Quản trị viên cuối cùng đang hoạt động trong hệ thống.",
             )
@@ -304,13 +299,13 @@ def _moderate_report_db(
             notifications=notifications,
         )
     except LookupError as exc:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn báo cáo hoặc tài khoản liên quan.") from exc
+        raise AppError(status_code=404, detail="Không tìm thấy đơn báo cáo hoặc tài khoản liên quan.") from exc
     except ValueError as exc:
         if str(exc) == "REPORT_ALREADY_RESOLVED":
-            raise HTTPException(status_code=409, detail="Đơn báo cáo này đã được xử lý trước đó.") from exc
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise AppError(status_code=409, detail="Đơn báo cáo này đã được xử lý trước đó.") from exc
+        raise AppError(status_code=400, detail=str(exc)) from exc
     except PermissionError as exc:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail="Không thể khóa Quản trị viên cuối cùng đang hoạt động trong hệ thống.",
         ) from exc
@@ -337,24 +332,6 @@ def moderate_report(
     ghi_chu_xu_ly: str | None = None,
 ) -> dict:
     result, notifications = _moderate_report_db(
-        admin_id=admin_id,
-        report_id=report_id,
-        quyet_dinh=quyet_dinh,
-        ghi_chu_xu_ly=ghi_chu_xu_ly,
-    )
-    _push_realtime_best_effort(notifications)
-    return result
-
-
-async def moderate_report_async(
-    *,
-    admin_id: int,
-    report_id: int,
-    quyet_dinh: str,
-    ghi_chu_xu_ly: str | None = None,
-) -> dict:
-    result, notifications = await run_in_threadpool(
-        _moderate_report_db,
         admin_id=admin_id,
         report_id=report_id,
         quyet_dinh=quyet_dinh,

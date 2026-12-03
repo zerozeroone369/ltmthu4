@@ -1,17 +1,17 @@
-"""JWT & NguoiDung verification helpers (Tú Anh - M01)."""
+"""Xác thực phiên JWT & kiểm tra tài khoản NguoiDung thuần Python (không phụ thuộc Web/HTTP)."""
 from __future__ import annotations
 
-import os
-import uuid
 from datetime import UTC, datetime, timedelta
+import os
 from threading import Lock
-from typing import Annotated
+import time
+import uuid
 
-import jwt
 from dotenv import load_dotenv
-from fastapi import Depends, Header, HTTPException
+import jwt
 
 from src.Shared.config.db import get_conn, get_database_url
+from src.Shared.errors import AppError
 
 load_dotenv()
 
@@ -34,14 +34,25 @@ _REVOKED_LOCK = Lock()
 _REVOKED_TOKENS: dict[str, float] = {}
 _USER_TOKEN_GENERATION: dict[int, int] = {}
 
+_AUTH_CACHE_LOCK = Lock()
+_AUTH_STATE_CACHE: dict[int, tuple[dict | None, float]] = {}
+_AUTH_CACHE_TTL_SECONDS = 15.0
+
+
+def invalidate_user_auth_cache(user_id: int | None = None) -> None:
+    """Xóa bộ nhớ đệm trạng thái tài khoản NguoiDung (khi khóa/đổi vai trò/cập nhật hồ sơ)."""
+    with _AUTH_CACHE_LOCK:
+        if user_id is None:
+            _AUTH_STATE_CACHE.clear()
+        else:
+            _AUTH_STATE_CACHE.pop(int(user_id), None)
+
 
 def is_production_mode() -> bool:
-    """Return True when ENV_MODE is explicitly set to production."""
     return os.getenv("ENV_MODE", "").strip().lower() == "production"
 
 
 def get_jwt_secret() -> str:
-    """Resolve JWT secret dynamically from environment or module fallback."""
     env_secret = os.getenv("JWT_SECRET", "").strip()
     if is_production_mode():
         secret = env_secret or ("" if JWT_SECRET == _DEFAULT_DEV_SECRET else JWT_SECRET.strip())
@@ -58,7 +69,7 @@ def _prune_revoked_locked(now_ts: float) -> None:
 
 
 def revoke_token(payload: dict) -> None:
-    """Mark a decoded token's JTI as revoked until its expiration timestamp."""
+    """Đánh dấu JTI của phiên đăng nhập đã đăng xuất cho tới lúc hết hạn."""
     jti = payload.get("jti")
     if not jti:
         return
@@ -71,13 +82,13 @@ def revoke_token(payload: dict) -> None:
 
 
 def revoke_user_tokens(user_id: int) -> None:
-    """Invalidate all previously issued tokens for a user (password change / reset / lock)."""
+    """Vô hiệu hóa toàn bộ phiên cũ của người dùng (khi đổi mật khẩu, quên mật khẩu hoặc bị khóa)."""
     with _REVOKED_LOCK:
         _USER_TOKEN_GENERATION[int(user_id)] = _USER_TOKEN_GENERATION.get(int(user_id), 0) + 1
+    invalidate_user_auth_cache(user_id)
 
 
 def is_token_revoked(payload: dict) -> bool:
-    """Check whether the given token payload has been revoked via logout or password/lock update."""
     jti = payload.get("jti")
     now_ts = datetime.now(UTC).timestamp()
     with _REVOKED_LOCK:
@@ -97,10 +108,10 @@ def is_token_revoked(payload: dict) -> bool:
 
 
 def clear_revoked_tokens() -> None:
-    """Clear in-memory revoked token cache (used in tests)."""
     with _REVOKED_LOCK:
         _REVOKED_TOKENS.clear()
         _USER_TOKEN_GENERATION.clear()
+    invalidate_user_auth_cache(None)
 
 
 def create_access_token(
@@ -109,7 +120,7 @@ def create_access_token(
     role: str,
     expires_minutes: int | None = None,
 ) -> tuple[str, int]:
-    """Issue a signed HS256 JWT access token and return (token, expires_in_seconds)."""
+    """Tạo chuỗi token phiên HS256 và trả về `(token, expires_in_seconds)`."""
     ttl_minutes = expires_minutes if expires_minutes is not None else JWT_EXPIRE_MINUTES
     now = datetime.now(UTC)
     exp = now + timedelta(minutes=ttl_minutes)
@@ -129,11 +140,19 @@ def create_access_token(
 
 
 def fetch_active_user_auth_state(user_id: int) -> dict | None:
-    """Load current status and role from NguoiDung to enforce real-time lock/role checks."""
+    """Đọc trạng thái hoạt động và vai trò hiện tại từ bảng NguoiDung (có đệm TTL ngắn trong RAM)."""
     if not get_database_url():
         if is_production_mode():
             raise RuntimeError("ENV_MODE=production yêu cầu cấu hình DATABASE_URL để xác thực người dùng.")
         return {"_db_disabled": True}
+
+    uid = int(user_id)
+    now = time.monotonic()
+    with _AUTH_CACHE_LOCK:
+        cached = _AUTH_STATE_CACHE.get(uid)
+        if cached is not None and (now - cached[1]) < _AUTH_CACHE_TTL_SECONDS:
+            return dict(cached[0]) if isinstance(cached[0], dict) else cached[0]
+
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
@@ -141,44 +160,54 @@ def fetch_active_user_auth_state(user_id: int) -> dict | None:
             FROM "NguoiDung"
             WHERE "MaNguoiDung" = %s
             """,
-            (user_id,),
+            (uid,),
         )
-        return cur.fetchone()
+        row = cur.fetchone()
+
+    with _AUTH_CACHE_LOCK:
+        _AUTH_STATE_CACHE[uid] = (dict(row) if isinstance(row, dict) else row, time.monotonic())
+    return row
 
 
 def decode_and_validate_token(token: str) -> dict:
-    """Decode JWT, reject revoked tokens, and validate user status against NguoiDung."""
+    """Giải mã JWT, kiểm tra thu hồi phiên và đối chiếu trạng thái tài khoản trên NguoiDung."""
+    cleaned = (token or "").strip()
+    if cleaned[:7].lower() == "bearer ":
+        cleaned = cleaned[7:].strip()
+    if not cleaned:
+        raise AppError(401, "Thiếu mã phiên xác thực (Token).")
+
     try:
         secret = get_jwt_secret()
     except RuntimeError as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
+        raise AppError(500, str(exc)) from exc
     try:
-        payload = jwt.decode(token, secret, algorithms=[JWT_ALG])
+        payload = jwt.decode(cleaned, secret, algorithms=[JWT_ALG])
     except Exception as exc:
-        raise HTTPException(status_code=401, detail=f"Token không hợp lệ hoặc đã hết hạn: {exc}") from exc
+        raise AppError(401, f"Token không hợp lệ hoặc đã hết hạn: {exc}") from exc
 
     sub = payload.get("sub")
     if not sub:
-        raise HTTPException(status_code=401, detail="Token thiếu thông tin người dùng.")
+        raise AppError(401, "Token thiếu thông tin người dùng.")
     try:
         user_id = int(sub)
     except (TypeError, ValueError) as exc:
-        raise HTTPException(status_code=401, detail="Định dạng mã người dùng trong token không hợp lệ.") from exc
+        raise AppError(401, "Định dạng mã người dùng trong token không hợp lệ.") from exc
 
     if is_token_revoked(payload):
-        raise HTTPException(status_code=401, detail="Phiên đăng nhập đã đăng xuất, vui lòng đăng nhập lại.")
+        raise AppError(401, "Phiên đăng nhập đã đăng xuất, vui lòng đăng nhập lại.")
 
     payload["user_id"] = user_id
     try:
         state = fetch_active_user_auth_state(user_id)
     except RuntimeError as exc:
-        raise HTTPException(status_code=503, detail=str(exc)) from exc
+        raise AppError(503, str(exc)) from exc
     if state and state.get("_db_disabled"):
         if is_production_mode():
-            raise HTTPException(status_code=503, detail="Không thể bỏ qua kiểm tra CSDL trong ENV_MODE=production.")
+            raise AppError(503, "Không thể bỏ qua kiểm tra CSDL trong ENV_MODE=production.")
         return payload
     if not state or state.get("TrangThai") != "HoatDong":
-        raise HTTPException(status_code=401, detail="Tài khoản không hoạt động hoặc đã bị khóa.")
+        raise AppError(401, "Tài khoản không hoạt động hoặc đã bị khóa.")
 
     payload["role"] = state["VaiTro"]
     payload["email"] = state["Email"]
@@ -187,18 +216,21 @@ def decode_and_validate_token(token: str) -> dict:
     return payload
 
 
-def verify_token(authorization: str = Header(default="")) -> dict:
-    """Extract and validate Bearer JWT from Authorization header."""
-    if not authorization or authorization[:7].lower() != "bearer ":
-        raise HTTPException(status_code=401, detail="Thiếu Bearer Token xác thực.")
-    token = authorization[7:].strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="Bearer Token rỗng.")
+def verify_token(token: str = "") -> dict:
+    """Xác thực chuỗi token phiên gửi kèm trong gói tin TCP."""
     return decode_and_validate_token(token)
 
 
-def require_admin(user: Annotated[dict, Depends(verify_token)]) -> dict:
-    """Enforce QuanTriVien role on administrative routes."""
+def optional_user(token: str = "") -> dict | None:
+    """Giải mã token nếu Client có gửi kèm; cho phép khách vãng lai nếu rỗng."""
+    cleaned = (token or "").strip()
+    if not cleaned:
+        return None
+    return decode_and_validate_token(cleaned)
+
+
+def require_admin(user: dict) -> dict:
+    """Kiểm tra quyền Quản trị viên (QuanTriVien)."""
     if user.get("role") != "QuanTriVien":
-        raise HTTPException(status_code=403, detail="Chỉ Quản trị viên (QuanTriVien) được phép thực hiện.")
+        raise AppError(403, "Chỉ Quản trị viên (QuanTriVien) được phép thực hiện.")
     return user

@@ -1,192 +1,129 @@
-"""FastAPI Controller cho M6: Nhóm học Tập (Study Groups) (Bảo)."""
+"""TCP Command Controller cho M06: Nhóm học Tập (Study Groups) (Bảo)."""
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Any
 
-from fastapi import APIRouter, BackgroundTasks, Body, Depends, Header, HTTPException, Query
-from fastapi.concurrency import run_in_threadpool
-from pydantic import BaseModel, Field
-
-from src.Shared.middlewares.auth_middleware import decode_and_validate_token, verify_token
+from src.Shared.errors import AppError
+from src.Shared.middlewares.auth_middleware import optional_user, verify_token
+from src.Shared.validation import opt_bool, opt_int, opt_str, req_int, req_str
 
 from ..Models import m06_model as model
 from ..Services import m06_service as service
 
-router = APIRouter(prefix="/api/m06", tags=["M6 - Bảo"])
-
-CurrentUser = Annotated[dict, Depends(verify_token)]
-
-
-def optional_user(authorization: str = Header(default="")) -> dict | None:
-    """Resolve authenticated user when Bearer header is supplied; allow anonymous reads otherwise."""
-    if not authorization:
-        return None
-    if not authorization.startswith("Bearer "):
-        raise HTTPException(status_code=401, detail="Thiếu Bearer Token xác thực.")
-    token = authorization[7:].strip()
-    if not token:
-        raise HTTPException(status_code=401, detail="Bearer Token rỗng.")
-    return decode_and_validate_token(token)
+ACTIONS = [
+    "STATUS",
+    "META",
+    "GROUP_CREATE",
+    "GROUP_SEARCH",
+    "GROUP_DETAIL",
+    "GROUP_JOIN",
+    "GROUP_REVIEW_REQUEST",
+    "GROUP_UPDATE_CAPACITY",
+    "GROUP_TRANSFER_LEAVE",
+    "GROUP_REMOVE_MEMBER",
+    "GROUP_DISBAND",
+]
 
 
-OptionalUser = Annotated[dict | None, Depends(optional_user)]
+def handle_command(action: str, payload: dict[str, Any], token: str = "") -> tuple[int, dict[str, Any]]:
+    act = action.upper()
 
+    if act == "STATUS":
+        return 200, {"ok": True, **model.get_module_health(), "actions": ACTIONS}
 
-class CreateGroupRequest(BaseModel):
-    ma_mon_hoc: int = Field(..., gt=0)
-    ma_cong_dong: int = Field(..., gt=0)
-    ten_nhom: str = Field(..., min_length=1, max_length=200)
-    muc_tieu: str = Field(default="", max_length=500)
-    so_thanh_vien_toi_da: int = Field(default=10, ge=2, le=200)
+    if act == "META":
+        return 200, service.get_meta_options()
 
+    if act == "GROUP_CREATE":
+        current_user = verify_token(token)
+        res = service.create_study_group(
+            creator_id=current_user["user_id"],
+            ma_mon_hoc=req_int(payload, "ma_mon_hoc", min_val=1),
+            ma_cong_dong=req_int(payload, "ma_cong_dong", min_val=1),
+            ten_nhom=req_str(payload, "ten_nhom", min_len=1, max_len=200),
+            muc_tieu=opt_str(payload, "muc_tieu", default="", max_len=500) or "",
+            so_thanh_vien_toi_da=opt_int(payload, "so_thanh_vien_toi_da", default=10, min_val=2, max_val=200) or 10,
+        )
+        return 201, res
 
-class JoinGroupRequest(BaseModel):
-    loi_nhan: str | None = Field(default=None, max_length=500)
+    if act == "GROUP_SEARCH":
+        current_user = optional_user(token)
+        res = service.search_study_groups(
+            q=opt_str(payload, "q", default="") or "",
+            ma_mon_hoc=opt_int(payload, "ma_mon_hoc", min_val=1),
+            ma_cong_dong=opt_int(payload, "ma_cong_dong", min_val=1),
+            trang_thai=opt_str(payload, "trang_thai"),
+            only_mine=bool(opt_bool(payload, "only_mine", default=False)),
+            viewer_id=current_user["user_id"] if current_user else None,
+            limit=opt_int(payload, "limit", default=30, min_val=1, max_val=100) or 30,
+            offset=opt_int(payload, "offset", default=0, min_val=0) or 0,
+        )
+        return 200, res
 
+    if act == "GROUP_DETAIL":
+        current_user = optional_user(token)
+        gid = req_int(payload, "group_id", min_val=1)
+        return 200, service.get_study_group_detail(
+            group_id=gid,
+            viewer_id=current_user["user_id"] if current_user else None,
+        )
 
-class ReviewJoinRequest(BaseModel):
-    trang_thai: str | None = Field(default=None, max_length=20)
-    decision: str | None = Field(default=None, max_length=20)
-    approve: bool | None = None
+    if act == "GROUP_JOIN":
+        current_user = verify_token(token)
+        gid = req_int(payload, "group_id", min_val=1)
+        res = service.request_to_join_group(
+            group_id=gid,
+            user_id=current_user["user_id"],
+            loi_nhan=opt_str(payload, "loi_nhan", max_len=500),
+        )
+        return 201, res
 
+    if act == "GROUP_REVIEW_REQUEST":
+        current_user = verify_token(token)
+        gid = req_int(payload, "group_id", min_val=1)
+        uid = req_int(payload, "uid", min_val=1)
+        raw_decision = opt_str(payload, "trang_thai", max_len=20) or opt_str(payload, "decision", max_len=20)
+        approve = opt_bool(payload, "approve")
+        if raw_decision is None and approve is not None:
+            raw_decision = "DaThamGia" if approve else "TuChoi"
+        return 200, service.review_join_request(
+            group_id=gid,
+            leader_id=current_user["user_id"],
+            target_user_id=uid,
+            raw_decision=raw_decision or "",
+        )
 
-class CapacityUpdateRequest(BaseModel):
-    so_thanh_vien_toi_da: int = Field(..., ge=2, le=200)
+    if act == "GROUP_UPDATE_CAPACITY":
+        current_user = verify_token(token)
+        gid = req_int(payload, "group_id", min_val=1)
+        return 200, service.update_group_capacity(
+            group_id=gid,
+            leader_id=current_user["user_id"],
+            so_thanh_vien_toi_da=req_int(payload, "so_thanh_vien_toi_da", min_val=2, max_val=200),
+        )
 
+    if act == "GROUP_TRANSFER_LEAVE":
+        current_user = verify_token(token)
+        gid = req_int(payload, "group_id", min_val=1)
+        return 200, service.transfer_and_leave_group(
+            group_id=gid,
+            user_id=current_user["user_id"],
+            new_leader_id=opt_int(payload, "new_leader_id", min_val=1),
+        )
 
-class TransferLeaveRequest(BaseModel):
-    new_leader_id: int | None = Field(default=None, gt=0)
+    if act == "GROUP_REMOVE_MEMBER":
+        current_user = verify_token(token)
+        gid = req_int(payload, "group_id", min_val=1)
+        member_id = req_int(payload, "member_id", min_val=1)
+        return 200, service.remove_group_member(
+            group_id=gid,
+            leader_id=current_user["user_id"],
+            target_user_id=member_id,
+        )
 
+    if act == "GROUP_DISBAND":
+        current_user = verify_token(token)
+        gid = req_int(payload, "group_id", min_val=1)
+        return 200, service.disband_group(group_id=gid, leader_id=current_user["user_id"])
 
-@router.get("/status")
-def module_status():
-    return {
-        "ok": True,
-        **model.get_module_health(),
-        "endpoints": [
-            "GET /api/m06/meta",
-            "POST /api/m06/groups",
-            "GET /api/m06/groups/search",
-            "GET /api/m06/groups/{id}",
-            "POST /api/m06/groups/{id}/join",
-            "PUT /api/m06/groups/{id}/requests/{uid}",
-            "PUT /api/m06/groups/{id}/capacity",
-            "POST /api/m06/groups/{id}/transfer-leave",
-        ],
-    }
-
-
-@router.get("/meta")
-def get_meta():
-    return service.get_meta_options()
-
-
-@router.post("/groups", status_code=201)
-def create_group(payload: CreateGroupRequest, current_user: CurrentUser):
-    return service.create_study_group(
-        creator_id=current_user["user_id"],
-        ma_mon_hoc=payload.ma_mon_hoc,
-        ma_cong_dong=payload.ma_cong_dong,
-        ten_nhom=payload.ten_nhom,
-        muc_tieu=payload.muc_tieu,
-        so_thanh_vien_toi_da=payload.so_thanh_vien_toi_da,
-    )
-
-
-@router.get("/groups/search")
-def search_groups(
-    current_user: OptionalUser,
-    q: str = Query(default=""),
-    ma_mon_hoc: int | None = Query(default=None, gt=0),
-    ma_cong_dong: int | None = Query(default=None, gt=0),
-    trang_thai: str | None = Query(default=None),
-    only_mine: bool = Query(default=False),
-    limit: int = Query(default=30, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
-):
-    return service.search_study_groups(
-        q=q,
-        ma_mon_hoc=ma_mon_hoc,
-        ma_cong_dong=ma_cong_dong,
-        trang_thai=trang_thai,
-        only_mine=only_mine,
-        viewer_id=current_user["user_id"] if current_user else None,
-        limit=limit,
-        offset=offset,
-    )
-
-
-@router.get("/groups/{group_id}")
-def get_group_detail(group_id: int, current_user: OptionalUser):
-    return service.get_study_group_detail(
-        group_id=group_id,
-        viewer_id=current_user["user_id"] if current_user else None,
-    )
-
-
-@router.post("/groups/{group_id}/join", status_code=201)
-async def join_group(
-    group_id: int,
-    current_user: CurrentUser,
-    background_tasks: BackgroundTasks,
-    payload: JoinGroupRequest = Body(default_factory=JoinGroupRequest),
-):
-    return await run_in_threadpool(
-        service.request_to_join_group,
-        group_id=group_id,
-        user_id=current_user["user_id"],
-        loi_nhan=payload.loi_nhan,
-        background_tasks=background_tasks,
-    )
-
-
-@router.put("/groups/{group_id}/requests/{uid}")
-async def review_join_request(
-    group_id: int,
-    uid: int,
-    payload: ReviewJoinRequest,
-    current_user: CurrentUser,
-    background_tasks: BackgroundTasks,
-):
-    raw_decision = payload.trang_thai or payload.decision
-    if raw_decision is None and payload.approve is not None:
-        raw_decision = "DaThamGia" if payload.approve else "TuChoi"
-    if not raw_decision:
-        raw_decision = ""
-    return await run_in_threadpool(
-        service.review_join_request,
-        group_id=group_id,
-        leader_id=current_user["user_id"],
-        target_user_id=uid,
-        raw_decision=raw_decision,
-        background_tasks=background_tasks,
-    )
-
-
-@router.put("/groups/{group_id}/capacity")
-def update_capacity(
-    group_id: int,
-    payload: CapacityUpdateRequest,
-    current_user: CurrentUser,
-):
-    return service.update_group_capacity(
-        group_id=group_id,
-        leader_id=current_user["user_id"],
-        so_thanh_vien_toi_da=payload.so_thanh_vien_toi_da,
-    )
-
-
-@router.post("/groups/{group_id}/transfer-leave")
-async def transfer_and_leave(
-    group_id: int,
-    current_user: CurrentUser,
-    background_tasks: BackgroundTasks,
-    payload: TransferLeaveRequest = Body(default_factory=TransferLeaveRequest),
-):
-    return await run_in_threadpool(
-        service.transfer_and_leave_group,
-        group_id=group_id,
-        user_id=current_user["user_id"],
-        new_leader_id=payload.new_leader_id,
-        background_tasks=background_tasks,
-    )
+    raise AppError(404, f"Không tìm thấy lệnh M06.{act}.")

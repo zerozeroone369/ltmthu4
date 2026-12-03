@@ -1,217 +1,152 @@
-"""FastAPI Controller cho M3: Bài viết, Tương tác & Kết bạn (Duy)."""
+"""TCP Command Controller cho M03: Bài viết, Tương tác & Kết bạn (Duy)."""
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
-
+from src.Shared.errors import AppError
 from src.Shared.middlewares.auth_middleware import verify_token
+from src.Shared.validation import opt_bool, opt_int, opt_str, req_int, req_str
 
 from ..Models import m03_model as model
 from ..Services import m03_service as service
 
-router = APIRouter(prefix="/api/m03", tags=["M3 - Duy"])
-
-CurrentUser = Annotated[dict, Depends(verify_token)]
-
-
-class PostCreateRequest(BaseModel):
-    cong_dong_id: int = Field(..., gt=0)
-    noi_dung: str = Field(..., min_length=1)
-    danh_muc: str = Field(default="HocTap", max_length=30)
-    tep_dinh_kem: str | None = Field(default=None, max_length=500)
-
-
-class PostUpdateRequest(BaseModel):
-    cong_dong_id: int | None = Field(default=None, gt=0)
-    noi_dung: str | None = None
-    danh_muc: str | None = Field(default=None, max_length=30)
-    tep_dinh_kem: str | None = Field(default=None, max_length=500)
-
-
-class CommentCreateRequest(BaseModel):
-    noi_dung: str = Field(..., min_length=1, max_length=2000)
+ACTIONS = [
+    "STATUS",
+    "POST_LIST",
+    "POST_DETAIL",
+    "POST_CREATE",
+    "POST_UPDATE",
+    "POST_DELETE",
+    "COMMENT_LIST",
+    "COMMENT_CREATE",
+    "COMMENT_DELETE",
+    "POST_LIKE",
+    "FRIEND_SEARCH",
+    "FRIEND_LIST",
+    "FRIEND_REQUEST",
+    "FRIEND_RESPOND",
+    "FRIEND_REMOVE",
+]
 
 
-class FriendRequestCreate(BaseModel):
-    ma_nguoi_nhan: int = Field(..., gt=0)
+def handle_command(action: str, payload: dict[str, Any], token: str = "") -> tuple[int, dict[str, Any]]:
+    act = action.upper()
 
+    if act == "STATUS":
+        return 200, {"ok": True, **model.get_module_health(), "actions": ACTIONS}
 
-class FriendRespondRequest(BaseModel):
-    chap_nhan: bool | None = None
-    trang_thai: str | None = Field(default=None, max_length=20)
+    current_user = verify_token(token)
+    uid = current_user["user_id"]
+    actor_name = current_user.get("full_name") or current_user.get("email") or "Sinh viên"
 
+    if act == "POST_LIST":
+        data = service.list_posts(
+            viewer_id=uid,
+            cong_dong_id=opt_int(payload, "cong_dong_id"),
+            danh_muc=opt_str(payload, "danh_muc"),
+            search=opt_str(payload, "search", default="") or "",
+            mine=bool(opt_bool(payload, "mine", default=False)),
+            limit=opt_int(payload, "limit", default=30, min_val=1, max_val=100) or 30,
+            offset=opt_int(payload, "offset", default=0, min_val=0) or 0,
+        )
+        return 200, {"ok": True, **data}
 
-@router.get("/status")
-def module_status():
-    return {
-        "ok": True,
-        **model.get_module_health(),
-        "endpoints": [
-            "GET /api/m03/posts",
-            "POST /api/m03/posts",
-            "GET /api/m03/posts/{id}",
-            "PUT /api/m03/posts/{id}",
-            "DELETE /api/m03/posts/{id}",
-            "GET /api/m03/posts/{id}/comments",
-            "POST /api/m03/posts/{id}/comments",
-            "DELETE /api/m03/posts/{postId}/comments/{commentId}",
-            "POST /api/m03/posts/{id}/like",
-            "GET /api/m03/friends/search",
-            "GET /api/m03/friends",
-            "POST /api/m03/friends/request",
-            "PUT /api/m03/friends/{id}/respond",
-            "DELETE /api/m03/friends/{id}",
-        ],
-    }
+    if act == "POST_DETAIL":
+        post_id = req_int(payload, "post_id", min_val=1)
+        return 200, {"ok": True, **service.get_post_detail(post_id=post_id, viewer_id=uid)}
 
+    if act == "POST_CREATE":
+        res = service.create_post(
+            user_id=uid,
+            cong_dong_id=req_int(payload, "cong_dong_id", min_val=1),
+            noi_dung=req_str(payload, "noi_dung", min_len=1),
+            danh_muc=opt_str(payload, "danh_muc", default="HocTap", max_len=30) or "HocTap",
+            tep_dinh_kem=opt_str(payload, "tep_dinh_kem", max_len=500),
+        )
+        return 201, res
 
-@router.get("/posts")
-def list_posts(
-    current_user: CurrentUser,
-    cong_dong_id: int | None = Query(default=None),
-    danh_muc: str | None = Query(default=None),
-    search: str = Query(default=""),
-    limit: int = Query(default=30, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
-):
-    data = service.list_posts(
-        viewer_id=current_user["user_id"],
-        cong_dong_id=cong_dong_id,
-        danh_muc=danh_muc,
-        search=search,
-        limit=limit,
-        offset=offset,
-    )
-    return {"ok": True, **data}
+    if act == "POST_UPDATE":
+        post_id = req_int(payload, "post_id", min_val=1)
+        res = service.update_post(
+            post_id=post_id,
+            user_id=uid,
+            noi_dung=opt_str(payload, "noi_dung"),
+            danh_muc=opt_str(payload, "danh_muc", max_len=30),
+            cong_dong_id=opt_int(payload, "cong_dong_id", min_val=1),
+            tep_dinh_kem=opt_str(payload, "tep_dinh_kem", max_len=500),
+            tep_dinh_kem_provided="tep_dinh_kem" in payload,
+        )
+        return 200, res
 
+    if act == "POST_DELETE":
+        post_id = req_int(payload, "post_id", min_val=1)
+        return 200, service.delete_post(post_id=post_id, user_id=uid)
 
-@router.get("/posts/{post_id}")
-def get_post_detail(post_id: int, current_user: CurrentUser):
-    data = service.get_post_detail(post_id=post_id, viewer_id=current_user["user_id"])
-    return {"ok": True, **data}
+    if act == "COMMENT_LIST":
+        post_id = req_int(payload, "post_id", min_val=1)
+        return 200, {"ok": True, **service.list_post_comments(post_id=post_id, viewer_id=uid)}
 
+    if act == "COMMENT_CREATE":
+        post_id = req_int(payload, "post_id", min_val=1)
+        res = service.add_comment(
+            post_id=post_id,
+            user_id=uid,
+            actor_name=actor_name,
+            noi_dung=req_str(payload, "noi_dung", min_len=1, max_len=2000),
+        )
+        return 201, res
 
-@router.post("/posts", status_code=201)
-def create_post(payload: PostCreateRequest, current_user: CurrentUser):
-    return service.create_post(
-        user_id=current_user["user_id"],
-        cong_dong_id=payload.cong_dong_id,
-        noi_dung=payload.noi_dung,
-        danh_muc=payload.danh_muc,
-        tep_dinh_kem=payload.tep_dinh_kem,
-    )
+    if act == "COMMENT_DELETE":
+        post_id = req_int(payload, "post_id", min_val=1)
+        comment_id = req_int(payload, "comment_id", min_val=1)
+        return 200, service.delete_comment(post_id=post_id, comment_id=comment_id, user_id=uid)
 
+    if act == "POST_LIKE":
+        post_id = req_int(payload, "post_id", min_val=1)
+        return 200, service.toggle_like(post_id=post_id, user_id=uid, actor_name=actor_name)
 
-@router.put("/posts/{post_id}")
-def update_post(post_id: int, payload: PostUpdateRequest, current_user: CurrentUser):
-    return service.update_post(
-        post_id=post_id,
-        user_id=current_user["user_id"],
-        noi_dung=payload.noi_dung,
-        danh_muc=payload.danh_muc,
-        cong_dong_id=payload.cong_dong_id,
-        tep_dinh_kem=payload.tep_dinh_kem,
-        tep_dinh_kem_provided="tep_dinh_kem" in payload.model_fields_set,
-    )
+    if act == "FRIEND_SEARCH":
+        data = service.search_students(
+            viewer_id=uid,
+            query=opt_str(payload, "q", default="") or "",
+            lop_id=opt_int(payload, "lop_id"),
+            limit=opt_int(payload, "limit", default=30, min_val=1, max_val=100) or 30,
+        )
+        return 200, {"ok": True, **data}
 
+    if act == "FRIEND_LIST":
+        return 200, {"ok": True, **service.list_friends_and_requests(user_id=uid)}
 
-@router.delete("/posts/{post_id}")
-def delete_post(post_id: int, current_user: CurrentUser):
-    return service.delete_post(post_id=post_id, user_id=current_user["user_id"])
+    if act == "FRIEND_REQUEST":
+        res = service.send_friend_request(
+            sender_id=uid,
+            sender_name=actor_name,
+            target_id=req_int(payload, "ma_nguoi_nhan", min_val=1),
+        )
+        return 201, res
 
+    if act == "FRIEND_RESPOND":
+        friendship_id = req_int(payload, "friendship_id", min_val=1)
+        accepted = opt_bool(payload, "chap_nhan")
+        trang_thai = opt_str(payload, "trang_thai", max_len=20)
+        if accepted is None and trang_thai is not None:
+            if trang_thai == "BanBe":
+                accepted = True
+            elif trang_thai == "TuChoi":
+                accepted = False
+            else:
+                raise AppError(400, "trang_thai phải là 'BanBe' hoặc 'TuChoi'.")
+        if accepted is None:
+            raise AppError(400, "Cần truyền 'chap_nhan' hoặc 'trang_thai'.")
+        return 200, service.respond_friend_request(
+            friendship_id=friendship_id,
+            user_id=uid,
+            responder_name=actor_name,
+            chap_nhan=accepted,
+        )
 
-@router.get("/posts/{post_id}/comments")
-def list_post_comments(post_id: int, current_user: CurrentUser):
-    data = service.list_post_comments(post_id=post_id, viewer_id=current_user["user_id"])
-    return {"ok": True, **data}
+    if act == "FRIEND_REMOVE":
+        friendship_id = req_int(payload, "friendship_id", min_val=1)
+        return 200, service.remove_friendship(friendship_id=friendship_id, user_id=uid)
 
-
-@router.post("/posts/{post_id}/comments", status_code=201)
-async def add_comment(post_id: int, payload: CommentCreateRequest, current_user: CurrentUser):
-    return service.add_comment(
-        post_id=post_id,
-        user_id=current_user["user_id"],
-        actor_name=current_user.get("full_name") or current_user.get("email") or "Sinh viên",
-        noi_dung=payload.noi_dung,
-    )
-
-
-@router.delete("/posts/{post_id}/comments/{comment_id}")
-def delete_comment(post_id: int, comment_id: int, current_user: CurrentUser):
-    return service.delete_comment(
-        post_id=post_id,
-        comment_id=comment_id,
-        user_id=current_user["user_id"],
-    )
-
-
-@router.post("/posts/{post_id}/like")
-async def toggle_like(post_id: int, current_user: CurrentUser):
-    return service.toggle_like(
-        post_id=post_id,
-        user_id=current_user["user_id"],
-        actor_name=current_user.get("full_name") or current_user.get("email") or "Sinh viên",
-    )
-
-
-@router.get("/friends/search")
-def search_students(
-    current_user: CurrentUser,
-    q: str = Query(default=""),
-    lop_id: int | None = Query(default=None),
-    limit: int = Query(default=30, ge=1, le=100),
-):
-    data = service.search_students(
-        viewer_id=current_user["user_id"],
-        query=q,
-        lop_id=lop_id,
-        limit=limit,
-    )
-    return {"ok": True, **data}
-
-
-@router.get("/friends")
-def list_friends(current_user: CurrentUser):
-    data = service.list_friends_and_requests(user_id=current_user["user_id"])
-    return {"ok": True, **data}
-
-
-@router.post("/friends/request", status_code=201)
-async def send_friend_request(payload: FriendRequestCreate, current_user: CurrentUser):
-    return service.send_friend_request(
-        sender_id=current_user["user_id"],
-        sender_name=current_user.get("full_name") or current_user.get("email") or "Sinh viên",
-        target_id=payload.ma_nguoi_nhan,
-    )
-
-
-@router.put("/friends/{friendship_id}/respond")
-async def respond_friend_request(
-    friendship_id: int,
-    payload: FriendRespondRequest,
-    current_user: CurrentUser,
-):
-    accepted = payload.chap_nhan
-    if accepted is None and payload.trang_thai is not None:
-        if payload.trang_thai == "BanBe":
-            accepted = True
-        elif payload.trang_thai == "TuChoi":
-            accepted = False
-        else:
-            raise HTTPException(status_code=400, detail="trang_thai phải là 'BanBe' hoặc 'TuChoi'.")
-    if accepted is None:
-        raise HTTPException(status_code=400, detail="Cần truyền 'chap_nhan' hoặc 'trang_thai'.")
-
-    return service.respond_friend_request(
-        friendship_id=friendship_id,
-        user_id=current_user["user_id"],
-        responder_name=current_user.get("full_name") or current_user.get("email") or "Sinh viên",
-        chap_nhan=accepted,
-    )
-
-
-@router.delete("/friends/{friendship_id}")
-def delete_friendship(friendship_id: int, current_user: CurrentUser):
-    return service.remove_friendship(friendship_id=friendship_id, user_id=current_user["user_id"])
+    raise AppError(404, f"Không tìm thấy lệnh M03.{act}.")

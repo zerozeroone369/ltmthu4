@@ -2,26 +2,17 @@
 from __future__ import annotations
 
 import gc
-import json
-import socket
-import threading
-import time
 import tkinter as tk
 import unittest
-import urllib.error
-import urllib.request
 from datetime import UTC, datetime
 from tkinter import ttk
 from unittest.mock import patch
 
-import uvicorn
-from fastapi import FastAPI
-
-from src.Modules.M06_NhomHoc__Bao.Controllers.m06_controller import router
 from src.Modules.M06_NhomHoc__Bao.Models import m06_model
 from src.Modules.M06_NhomHoc__Bao.Models.m06_model import DomainError
 from src.Modules.M06_NhomHoc__Bao.Views.m06_view import Module06View
 from src.Shared.middlewares import auth_middleware
+from src.Shared.tcp_test_client import TCPTestClient
 
 
 class FakeM06Repo:
@@ -304,31 +295,77 @@ class FakeM06Repo:
 
         return {"action": action, "group": self._enrich_group(g, viewer_id=user_id), "notification": notif}
 
+    def remove_member_transaction(self, *, group_id: int, leader_id: int, target_user_id: int) -> dict:
+        g = self.groups.get(group_id)
+        if not g:
+            raise DomainError("GROUP_NOT_FOUND")
+        if g["TrangThai"] in {"DaDong", "BiAn", "DaXoa"}:
+            raise DomainError("GROUP_CLOSED")
+        if g["MaTruongNhom"] != leader_id:
+            raise DomainError("NOT_LEADER")
+        if target_user_id == leader_id:
+            raise DomainError("CANNOT_REMOVE_SELF")
+        active_ids = [uid for (gid, uid), m in self.memberships.items() if gid == group_id and m["TrangThai"] == "DaThamGia"]
+        if target_user_id not in active_ids:
+            raise DomainError("TARGET_NOT_MEMBER")
+        self.memberships.pop((group_id, target_user_id))
+        new_count = len(active_ids) - 1
+        g["SoThanhVienHienTai"] = new_count
+        if g["TrangThai"] == "DaDay" and new_count < g["SoThanhVienToiDa"]:
+            g["TrangThai"] = "DangTuyen"
+        notif = {
+            "MaNguoiNhan": target_user_id,
+            "MaNguoiThucHien": leader_id,
+            "LoaiThongBao": "NhomHoc",
+            "NoiDung": f"Bạn đã bị xóa khỏi nhóm học '{g['TenNhom']}' bởi Trưởng nhóm.",
+            "LienKet": f"/groups/{group_id}",
+        }
+        self.notifications.append(notif)
+        return {"group": self._enrich_group(g, viewer_id=leader_id), "notification": notif}
+
+    def disband_group_transaction(self, *, group_id: int, leader_id: int) -> dict:
+        g = self.groups.get(group_id)
+        if not g:
+            raise DomainError("GROUP_NOT_FOUND")
+        if g["TrangThai"] in {"DaDong", "BiAn", "DaXoa"}:
+            raise DomainError("GROUP_CLOSED")
+        if g["MaTruongNhom"] != leader_id:
+            raise DomainError("NOT_LEADER")
+        other_ids = [
+            uid for (gid, uid), m in list(self.memberships.items())
+            if gid == group_id and m["TrangThai"] == "DaThamGia" and uid != leader_id
+        ]
+        for (gid, uid), m in list(self.memberships.items()):
+            if gid == group_id and m["TrangThai"] == "ChoDuyet":
+                m["TrangThai"] = "TuChoi"
+            elif gid == group_id and m["TrangThai"] == "DaThamGia":
+                self.memberships.pop((gid, uid))
+        g["SoThanhVienHienTai"] = 0
+        g["TrangThai"] = "DaDong"
+        notifs = [
+            {
+                "MaNguoiNhan": uid,
+                "MaNguoiThucHien": leader_id,
+                "LoaiThongBao": "NhomHoc",
+                "NoiDung": f"Nhóm học '{g['TenNhom']}' đã được Trưởng nhóm giải tán/đóng.",
+                "LienKet": f"/groups/{group_id}",
+            }
+            for uid in other_ids
+        ]
+        self.notifications.extend(notifs)
+        return {"group": self._enrich_group(g, viewer_id=leader_id), "notifications": notifs}
+
 
 class TestM06StudyGroups(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.app = FastAPI()
-        cls.app.include_router(router)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            cls.port = s.getsockname()[1]
-
-        config = uvicorn.Config(cls.app, host="127.0.0.1", port=cls.port, log_level="error")
-        cls.server = uvicorn.Server(config)
-        cls.thread = threading.Thread(target=cls.server.run, daemon=True)
-        cls.thread.start()
-        deadline = time.time() + 5
-        while not cls.server.started and time.time() < deadline:
-            time.sleep(0.05)
-        if not cls.server.started:
-            raise RuntimeError("Uvicorn test server failed to start within 5s")
-        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.tcp = TCPTestClient().start()
+        cls.port = cls.tcp.port
+        cls.base_url = cls.tcp.addr
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls.server.should_exit = True
-        cls.thread.join(timeout=3)
+        cls.tcp.stop()
 
     def setUp(self) -> None:
         self.repo = FakeM06Repo()
@@ -344,6 +381,8 @@ class TestM06StudyGroups(unittest.TestCase):
             patch.object(m06_model, "review_join_request_transaction", self.repo.review_join_request_transaction),
             patch.object(m06_model, "update_capacity_transaction", self.repo.update_capacity_transaction),
             patch.object(m06_model, "transfer_and_leave_transaction", self.repo.transfer_and_leave_transaction),
+            patch.object(m06_model, "remove_member_transaction", self.repo.remove_member_transaction),
+            patch.object(m06_model, "disband_group_transaction", self.repo.disband_group_transaction),
         ]
         for p in self._patches:
             p.start()
@@ -361,20 +400,9 @@ class TestM06StudyGroups(unittest.TestCase):
         return dict(u) if u else None
 
     def _req(self, path: str, method: str = "GET", body: dict | None = None, token: str = "") -> tuple[int, dict]:
-        headers = {"Accept": "application/json"}
-        data = None
-        if body is not None:
-            headers["Content-Type"] = "application/json; charset=utf-8"
-            data = json.dumps(body).encode("utf-8")
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as err:
-            with err:
-                return err.code, json.loads(err.read().decode("utf-8"))
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        resp = self.tcp._call(method, path, headers=headers, json_body=body)
+        return resp.status_code, resp.json()
 
     def test_status_and_meta(self) -> None:
         st, body = self._req("/api/m06/status")
@@ -563,6 +591,29 @@ class TestM06StudyGroups(unittest.TestCase):
 
             view._close_create_dialog()
             view.show_section("list")
+
+            # C1: Join button must be enabled when group is DangTuyen and viewer hasn't joined
+            with patch("src.Modules.M06_NhomHoc__Bao.Views.m06_view.run_async_tk", side_effect=lambda _w, fn, cb: cb((200, {
+                "group": {
+                    "MaNhomHoc": 12,
+                    "TenNhom": "Nhóm đang tuyển",
+                    "TenMonHoc": "LTM",
+                    "TenCongDong": "Lớp D22",
+                    "TenTruongNhom": "Bảo",
+                    "MaTruongNhom": 1,
+                    "SoThanhVienHienTai": 1,
+                    "SoThanhVienToiDa": 5,
+                    "SoDonChoDuyet": 0,
+                    "TrangThai": "DangTuyen",
+                    "TrangThaiCuaToi": None,
+                    "VaiTroCuaToi": None,
+                },
+                "members": [],
+                "pending_requests": [],
+            }))):
+                view.load_group_detail(12)
+            self.assertEqual(str(view.join_btn.cget("state")), "normal")
+            self.assertEqual(str(view.leave_btn.cget("state")), "disabled")
         finally:
             if dlg is not None and dlg.winfo_exists():
                 dlg.destroy()
@@ -611,6 +662,41 @@ class TestM06StudyGroups(unittest.TestCase):
                 return_value=_FakeConn({"MaNhomHoc": 77, "MaTruongNhom": 1, "TrangThai": hidden_status}),
             ):
                 self.assertIsNone(m06_model.get_group_detail(77, viewer_id=1))
+
+    def test_remove_member_and_disband_group(self) -> None:
+        st, created = self._req(
+            "/api/m06/groups",
+            "POST",
+            {"ma_mon_hoc": 1, "ma_cong_dong": 5, "ten_nhom": "Nhóm Kick & Disband", "so_thanh_vien_toi_da": 2},
+            token=self.tok_u1,
+        )
+        self.assertEqual(st, 201)
+        gid = created["group"]["MaNhomHoc"]
+
+        # User 2 joins and gets approved -> group becomes DaDay (2/2)
+        self.assertEqual(self._req(f"/api/m06/groups/{gid}/join", "POST", {}, token=self.tok_u2)[0], 201)
+        st, rev = self._req(f"/api/m06/groups/{gid}/requests/2", "PUT", {"trang_thai": "DaThamGia"}, token=self.tok_u1)
+        self.assertEqual(st, 200)
+        self.assertEqual(rev["group"]["TrangThai"], "DaDay")
+
+        # Non-leader cannot kick or disband
+        self.assertEqual(self._req(f"/api/m06/groups/{gid}/members/1", "DELETE", token=self.tok_u2)[0], 403)
+        self.assertEqual(self._req(f"/api/m06/groups/{gid}", "DELETE", token=self.tok_u2)[0], 403)
+
+        # Leader cannot kick self (400)
+        self.assertEqual(self._req(f"/api/m06/groups/{gid}/members/1", "DELETE", token=self.tok_u1)[0], 400)
+
+        # Leader removes User 2 -> count=1, group reopens to DangTuyen
+        st, kicked = self._req(f"/api/m06/groups/{gid}/members/2", "DELETE", token=self.tok_u1)
+        self.assertEqual(st, 200)
+        self.assertEqual(kicked["group"]["SoThanhVienHienTai"], 1)
+        self.assertEqual(kicked["group"]["TrangThai"], "DangTuyen")
+
+        # Leader disbands group -> DaDong, count=0
+        st, disbanded = self._req(f"/api/m06/groups/{gid}", "DELETE", token=self.tok_u1)
+        self.assertEqual(st, 200)
+        self.assertEqual(disbanded["group"]["TrangThai"], "DaDong")
+        self.assertEqual(disbanded["group"]["SoThanhVienHienTai"], 0)
 
 
 if __name__ == "__main__":

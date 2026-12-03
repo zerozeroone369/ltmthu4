@@ -1,12 +1,10 @@
 """Business logic cho M3: Bài viết, Tương tác (Like/Comment) & Kết bạn (Duy)."""
 from __future__ import annotations
 
-import asyncio
 import inspect
 import json
 
-from fastapi import HTTPException
-
+from src.Shared.errors import AppError
 from src.Shared.middlewares.realtime_helper import manager
 
 from ..Models import m03_model as model
@@ -15,14 +13,10 @@ VALID_POST_CATEGORIES = {"HocTap", "ChiaSe", "ThaoLuan", "HoiDap", "Khac"}
 
 
 def _push_realtime_best_effort(notification: dict | None) -> None:
-    """Dispatch WebSocket notification if an asyncio event loop is active."""
+    """Đẩy thông báo thời gian thực trực tiếp qua kênh TCP Socket của người nhận."""
     if not notification:
         return
     try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-    loop.create_task(
         manager.send_notification(
             str(notification["MaNguoiNhan"]),
             "notification",
@@ -32,7 +26,8 @@ def _push_realtime_best_effort(notification: dict | None) -> None:
                 "link": notification.get("LienKet"),
             },
         )
-    )
+    except Exception:
+        pass
 
 
 def _parse_privacy(raw: str | dict | None) -> dict:
@@ -75,14 +70,14 @@ def _mask_contact_field(value: str | None, scope: str, *, is_self: bool, is_frie
 def _clean_post_content(text: str) -> str:
     cleaned = text.strip()
     if not cleaned:
-        raise HTTPException(status_code=400, detail="Nội dung bài viết không được để trống.")
+        raise AppError(status_code=400, detail="Nội dung bài viết không được để trống.")
     return cleaned
 
 
 def _clean_category(danh_muc: str | None) -> str:
     cat = (danh_muc or "HocTap").strip()
     if cat not in VALID_POST_CATEGORIES:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"Danh mục phải thuộc {sorted(VALID_POST_CATEGORIES)}.",
         )
@@ -96,7 +91,7 @@ def _clean_attachment(path: str | None) -> str | None:
     if not cleaned:
         return None
     if len(cleaned) > 500:
-        raise HTTPException(status_code=400, detail="Đường dẫn tệp đính kèm tối đa 500 ký tự.")
+        raise AppError(status_code=400, detail="Đường dẫn tệp đính kèm tối đa 500 ký tự.")
     return cleaned
 
 
@@ -110,7 +105,7 @@ def _serialize_post(post: dict, *, liked: bool) -> dict:
 def _require_visible_post(post_id: int, viewer_id: int) -> dict:
     post = model.get_post_by_id(post_id)
     if not post or post.get("TrangThai") != "HienThi":
-        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết hoặc bài viết đã bị ẩn/xóa.")
+        raise AppError(status_code=404, detail="Không tìm thấy bài viết hoặc bài viết đã bị ẩn/xóa.")
     blocked = model.get_blocked_user_ids(viewer_id)
     friends = model.get_friend_user_ids(viewer_id)
     if not _can_view_author_post(
@@ -120,7 +115,7 @@ def _require_visible_post(post_id: int, viewer_id: int) -> dict:
         blocked,
         friends,
     ):
-        raise HTTPException(status_code=403, detail="Bạn không có quyền xem bài viết này theo cài đặt riêng tư hoặc chặn.")
+        raise AppError(status_code=403, detail="Bạn không có quyền xem bài viết này theo cài đặt riêng tư hoặc chặn.")
     return post
 
 
@@ -130,6 +125,7 @@ def list_posts(
     cong_dong_id: int | None = None,
     danh_muc: str | None = None,
     search: str = "",
+    mine: bool = False,
     limit: int = 30,
     offset: int = 0,
 ) -> dict:
@@ -140,6 +136,7 @@ def list_posts(
     friends = model.get_friend_user_ids(viewer_id)
     sig_params = inspect.signature(model.list_posts).parameters
     if "viewer_id" in sig_params:
+        extra = {"author_id": viewer_id} if (mine and "author_id" in sig_params) else {}
         visible = model.list_posts(
             cong_dong_id=cong_dong_id,
             danh_muc=danh_muc,
@@ -149,7 +146,10 @@ def list_posts(
             viewer_id=viewer_id,
             blocked_ids=blocked,
             friend_ids=friends,
+            **extra,
         )
+        if mine and "author_id" not in sig_params:
+            visible = [r for r in visible if int(r["MaNguoiDung"]) == viewer_id]
     else:
         needed = offset + limit
         collected: list[dict] = []
@@ -173,6 +173,8 @@ def list_posts(
                     continue
                 seen_ids.add(pid)
                 new_in_batch = True
+                if mine and int(row["MaNguoiDung"]) != viewer_id:
+                    continue
                 if _can_view_author_post(
                     int(row["MaNguoiDung"]),
                     row.get("TacGiaRiengTu"),
@@ -207,7 +209,7 @@ def create_post(
 ) -> dict:
     community = model.get_active_community_by_id(cong_dong_id)
     if not community:
-        raise HTTPException(status_code=404, detail="Cộng đồng không tồn tại hoặc đã ngừng hoạt động.")
+        raise AppError(status_code=404, detail="Cộng đồng không tồn tại hoặc đã ngừng hoạt động.")
 
     created = model.create_post(
         user_id=user_id,
@@ -235,9 +237,9 @@ def update_post(
 ) -> dict:
     existing = model.get_post_by_id(post_id)
     if not existing or existing.get("TrangThai") != "HienThi":
-        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
+        raise AppError(status_code=404, detail="Không tìm thấy bài viết.")
     if int(existing["MaNguoiDung"]) != user_id:
-        raise HTTPException(status_code=403, detail="Chỉ tác giả mới có quyền chỉnh sửa bài viết của mình.")
+        raise AppError(status_code=403, detail="Chỉ tác giả mới có quyền chỉnh sửa bài viết của mình.")
 
     fields: dict[str, object] = {}
     if noi_dung is not None:
@@ -247,7 +249,7 @@ def update_post(
     if cong_dong_id is not None:
         community = model.get_active_community_by_id(cong_dong_id)
         if not community:
-            raise HTTPException(status_code=404, detail="Cộng đồng mới không tồn tại hoặc đã ngừng hoạt động.")
+            raise AppError(status_code=404, detail="Cộng đồng mới không tồn tại hoặc đã ngừng hoạt động.")
         fields["MaCongDong"] = cong_dong_id
     if tep_dinh_kem_provided:
         fields["TepDinhKem"] = _clean_attachment(tep_dinh_kem)
@@ -264,9 +266,9 @@ def update_post(
 def delete_post(*, post_id: int, user_id: int) -> dict:
     existing = model.get_post_by_id(post_id)
     if not existing or existing.get("TrangThai") != "HienThi":
-        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
+        raise AppError(status_code=404, detail="Không tìm thấy bài viết.")
     if int(existing["MaNguoiDung"]) != user_id:
-        raise HTTPException(status_code=403, detail="Chỉ tác giả mới có quyền xóa bài viết của mình.")
+        raise AppError(status_code=403, detail="Chỉ tác giả mới có quyền xóa bài viết của mình.")
 
     model.soft_delete_post(post_id)
     return {"ok": True, "message": f"Đã xóa bài viết #{post_id}."}
@@ -289,9 +291,9 @@ def add_comment(
     post = _require_visible_post(post_id, user_id)
     text = noi_dung.strip()
     if not text:
-        raise HTTPException(status_code=400, detail="Nội dung bình luận không được để trống.")
+        raise AppError(status_code=400, detail="Nội dung bình luận không được để trống.")
     if len(text) > 2000:
-        raise HTTPException(status_code=400, detail="Bình luận tối đa 2000 ký tự.")
+        raise AppError(status_code=400, detail="Bình luận tối đa 2000 ký tự.")
 
     notif = None
     author_id = int(post["MaNguoiDung"])
@@ -317,12 +319,12 @@ def add_comment(
 def delete_comment(*, post_id: int, comment_id: int, user_id: int) -> dict:
     post = model.get_post_by_id(post_id)
     if not post or post.get("TrangThai") != "HienThi":
-        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.")
+        raise AppError(status_code=404, detail="Không tìm thấy bài viết.")
     comment = model.get_comment_by_id(comment_id)
     if not comment or int(comment["MaBaiViet"]) != post_id or comment.get("TrangThai") != "HienThi":
-        raise HTTPException(status_code=404, detail="Không tìm thấy bình luận.")
+        raise AppError(status_code=404, detail="Không tìm thấy bình luận.")
     if int(comment["MaNguoiDung"]) != user_id and int(post["MaNguoiDung"]) != user_id:
-        raise HTTPException(status_code=403, detail="Bạn không có quyền xóa bình luận này.")
+        raise AppError(status_code=403, detail="Bạn không có quyền xóa bình luận này.")
 
     model.soft_delete_comment_with_count(post_id, comment_id)
     return {"ok": True, "message": "Đã xóa bình luận."}
@@ -344,7 +346,7 @@ def toggle_like(*, post_id: int, user_id: int, actor_name: str) -> dict:
     try:
         result = model.toggle_post_like(post_id=post_id, user_id=user_id, notification=notif)
     except ValueError as exc:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bài viết.") from exc
+        raise AppError(status_code=404, detail="Không tìm thấy bài viết.") from exc
     if result.get("liked") and result.get("notification"):
         _push_realtime_best_effort(result["notification"])
 
@@ -431,24 +433,24 @@ def list_friends_and_requests(*, user_id: int) -> dict:
 
 def send_friend_request(*, sender_id: int, sender_name: str, target_id: int) -> dict:
     if sender_id == target_id:
-        raise HTTPException(status_code=400, detail="Không thể tự gửi lời mời kết bạn cho chính mình.")
+        raise AppError(status_code=400, detail="Không thể tự gửi lời mời kết bạn cho chính mình.")
 
     target = model.get_user_basic(target_id)
     if not target or target.get("TrangThai") != "HoatDong":
-        raise HTTPException(status_code=404, detail="Không tìm thấy sinh viên hợp lệ.")
+        raise AppError(status_code=404, detail="Không tìm thấy sinh viên hợp lệ.")
 
     existing = model.get_relationship_between(sender_id, target_id)
     reuse_id: int | None = None
     if existing:
         st = existing["TrangThai"]
         if st == "DaChan":
-            raise HTTPException(status_code=403, detail="Không thể gửi lời mời kết bạn do đang có trạng thái chặn.")
+            raise AppError(status_code=403, detail="Không thể gửi lời mời kết bạn do đang có trạng thái chặn.")
         if st == "BanBe":
-            raise HTTPException(status_code=409, detail="Hai bạn đã là bạn bè.")
+            raise AppError(status_code=409, detail="Hai bạn đã là bạn bè.")
         if st == "ChoDuyet":
             if int(existing["MaNguoiGui"]) == sender_id:
-                raise HTTPException(status_code=409, detail="Bạn đã gửi lời mời kết bạn cho người này trước đó.")
-            raise HTTPException(
+                raise AppError(status_code=409, detail="Bạn đã gửi lời mời kết bạn cho người này trước đó.")
+            raise AppError(
                 status_code=409,
                 detail=f"Người này đã gửi lời mời kết bạn cho bạn (Mã #{existing['MaKetBan']}); hãy chấp nhận trong mục Lời mời đến.",
             )
@@ -469,7 +471,7 @@ def send_friend_request(*, sender_id: int, sender_name: str, target_id: int) -> 
             notification=notif,
         )
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail="Lời mời kết bạn đã tồn tại.") from exc
+        raise AppError(status_code=409, detail="Lời mời kết bạn đã tồn tại.") from exc
 
     _push_realtime_best_effort(notif)
     return {"ok": True, "message": f"Đã gửi lời mời kết bạn tới {target['HoTen']}.", "friendship": friendship}
@@ -484,11 +486,11 @@ def respond_friend_request(
 ) -> dict:
     existing = model.get_friendship_by_id(friendship_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="Không tìm thấy lời mời kết bạn.")
+        raise AppError(status_code=404, detail="Không tìm thấy lời mời kết bạn.")
     if int(existing["MaNguoiNhan"]) != user_id:
-        raise HTTPException(status_code=403, detail="Chỉ người nhận lời mời mới được phép chấp nhận hoặc từ chối.")
+        raise AppError(status_code=403, detail="Chỉ người nhận lời mời mới được phép chấp nhận hoặc từ chối.")
     if existing["TrangThai"] != "ChoDuyet":
-        raise HTTPException(status_code=409, detail="Lời mời kết bạn này không còn ở trạng thái chờ duyệt.")
+        raise AppError(status_code=409, detail="Lời mời kết bạn này không còn ở trạng thái chờ duyệt.")
 
     next_status = "BanBe" if chap_nhan else "TuChoi"
     notif = None
@@ -516,14 +518,14 @@ def respond_friend_request(
 def remove_friendship(*, friendship_id: int, user_id: int) -> dict:
     existing = model.get_friendship_by_id(friendship_id)
     if not existing or existing["TrangThai"] == "DaChan":
-        raise HTTPException(status_code=404, detail="Không tìm thấy quan hệ kết bạn.")
+        raise AppError(status_code=404, detail="Không tìm thấy quan hệ kết bạn.")
 
     is_sender = int(existing["MaNguoiGui"]) == user_id
     is_receiver = int(existing["MaNguoiNhan"]) == user_id
     if not (is_sender or is_receiver):
-        raise HTTPException(status_code=403, detail="Bạn không thuộc quan hệ kết bạn này.")
+        raise AppError(status_code=403, detail="Bạn không thuộc quan hệ kết bạn này.")
     if existing["TrangThai"] == "ChoDuyet" and not is_sender:
-        raise HTTPException(status_code=403, detail="Người nhận vui lòng dùng nút Từ chối lời mời.")
+        raise AppError(status_code=403, detail="Người nhận vui lòng dùng nút Từ chối lời mời.")
 
     model.delete_friendship(friendship_id)
     msg = "Đã thu hồi lời mời kết bạn." if existing["TrangThai"] == "ChoDuyet" else "Đã hủy kết bạn."

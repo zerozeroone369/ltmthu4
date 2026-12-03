@@ -1,182 +1,124 @@
-"""FastAPI Controller cho M4: Tài liệu Học tập & Truyền tệp (Huy).
-Xử lý các endpoint REST API:
-- GET  /api/m04/subjects
-- POST /api/m04/subjects
-- POST /api/m04/documents/upload (multipart/form-data <= 20MB)
-- GET  /api/m04/documents/search
-- GET  /api/m04/documents/{id}
-- GET  /api/m04/documents/{id}/download (FileResponse & tăng SoLuotTai)
-- POST /api/m04/documents/{id}/rate (Đánh giá 1-5 sao, chống trùng)
-"""
+"""TCP Command & File Controller cho M04: Tài liệu Học tập & Truyền tệp nhị phân (Huy)."""
 from __future__ import annotations
 
-from typing import Annotated
+import io
+from typing import Any
 
-from fastapi import APIRouter, Depends, File, Form, Header, HTTPException, Query, UploadFile
-from fastapi.responses import FileResponse
-from pydantic import BaseModel, Field
-
-from src.Shared.middlewares.auth_middleware import decode_and_validate_token, verify_token
+from src.Shared.errors import AppError
+from src.Shared.middlewares.auth_middleware import optional_user, verify_token
+from src.Shared.validation import FileDownloadResult, opt_int, opt_str, req_int, req_str
 
 from ..Models import m04_model as model
 from ..Services import m04_service as service
 
-router = APIRouter(prefix="/api/m04", tags=["M4 - Huy"])
-
-CurrentUser = Annotated[dict, Depends(verify_token)]
-
-
-class SubjectCreateRequest(BaseModel):
-    ma_truong: int = Field(..., gt=0)
-    ky_hieu: str = Field(..., min_length=2, max_length=30)
-    ten_mon_hoc: str = Field(..., min_length=2, max_length=200)
-    so_tin_chi: int = Field(default=3, ge=1, le=10)
-
-
-class RateDocumentRequest(BaseModel):
-    diem: int = Field(..., ge=1, le=5, description="Điểm đánh giá từ 1 đến 5 sao")
-    nhan_xet: str = Field(default="", max_length=500, description="Nhận xét chất lượng tài liệu")
+ACTIONS = [
+    "STATUS",
+    "SUBJECT_LIST",
+    "SUBJECT_CREATE",
+    "DOC_UPLOAD",
+    "DOC_SEARCH",
+    "DOC_DETAIL",
+    "DOC_DOWNLOAD",
+    "DOC_DELETE",
+    "DOC_RATE",
+]
 
 
-@router.get("/status")
-def module_status():
-    return {
-        "ok": True,
-        **model.get_module_health(),
-        "endpoints": [
-            "GET /api/m04/subjects",
-            "POST /api/m04/subjects",
-            "POST /api/m04/documents/upload",
-            "GET /api/m04/documents/search",
-            "GET /api/m04/documents",
-            "GET /api/m04/documents/{document_id}",
-            "GET /api/m04/documents/{document_id}/download",
-            "POST /api/m04/documents/{document_id}/rate",
-        ],
-    }
+def handle_command(
+    action: str,
+    payload: dict[str, Any],
+    token: str = "",
+    *,
+    file_bytes: bytes | None = None,
+    filename: str = "",
+) -> tuple[int, dict[str, Any]] | FileDownloadResult:
+    act = action.upper()
 
+    if act == "STATUS":
+        return 200, {"ok": True, **model.get_module_health(), "actions": ACTIONS}
 
-# =========================================================================
-# QUẢN LÝ MÔN HỌC
-# =========================================================================
+    if act == "SUBJECT_LIST":
+        items = service.list_subjects(
+            ma_truong=opt_int(payload, "ma_truong"),
+            search=opt_str(payload, "search", default="") or "",
+        )
+        return 200, {"ok": True, "items": items, "total": len(items)}
 
-@router.get("/subjects")
-def get_subjects(
-    ma_truong: int | None = Query(default=None),
-    search: str = Query(default=""),
-):
-    """Lấy danh sách môn học phục vụ chọn môn khi tải lên hoặc tra cứu tài liệu."""
-    items = service.list_subjects(ma_truong=ma_truong, search=search)
-    return {"ok": True, "items": items, "total": len(items)}
+    if act == "SUBJECT_CREATE":
+        verify_token(token)
+        item = service.create_subject(
+            ma_truong=req_int(payload, "ma_truong", min_val=1),
+            ky_hieu=req_str(payload, "ky_hieu", min_len=2, max_len=30),
+            ten_mon_hoc=req_str(payload, "ten_mon_hoc", min_len=2, max_len=200),
+            so_tin_chi=opt_int(payload, "so_tin_chi", default=3, min_val=1, max_val=10) or 3,
+        )
+        return 201, {"ok": True, "subject": item}
 
+    if act == "DOC_UPLOAD":
+        current_user = verify_token(token)
+        fname = (filename or opt_str(payload, "filename", default="") or "").strip()
+        if not fname or file_bytes is None:
+            raise AppError(400, "Vui lòng đính kèm tệp tin tài liệu trong gói tin FILE TCP.")
+        doc = service.upload_document(
+            user_id=current_user["user_id"],
+            ma_mon_hoc=req_int(payload, "ma_mon_hoc", min_val=1),
+            ma_cong_dong=req_int(payload, "ma_cong_dong", min_val=1),
+            tieu_de=req_str(payload, "tieu_de", min_len=2, max_len=255),
+            mo_ta=opt_str(payload, "mo_ta", default="", max_len=1000) or "",
+            file_obj=io.BytesIO(file_bytes),
+            filename=fname,
+        )
+        return 201, {"ok": True, "document": doc}
 
-@router.post("/subjects", status_code=201)
-def add_subject(payload: SubjectCreateRequest, current_user: CurrentUser):
-    """Thêm môn học mới (dành cho Admin hoặc sinh viên đóng góp)."""
-    item = service.create_subject(
-        ma_truong=payload.ma_truong,
-        ky_hieu=payload.ky_hieu,
-        ten_mon_hoc=payload.ten_mon_hoc,
-        so_tin_chi=payload.so_tin_chi,
-    )
-    return {"ok": True, "subject": item}
+    if act == "DOC_SEARCH":
+        result = service.search_documents(
+            keyword=opt_str(payload, "keyword", default="") or "",
+            ma_mon_hoc=opt_int(payload, "ma_mon_hoc"),
+            ma_cong_dong=opt_int(payload, "ma_cong_dong"),
+            limit=opt_int(payload, "limit", default=20, min_val=1, max_val=100) or 20,
+            offset=opt_int(payload, "offset", default=0, min_val=0) or 0,
+        )
+        return 200, {"ok": True, **result}
 
-
-# =========================================================================
-# QUẢN LÝ TÀI LIỆU
-# =========================================================================
-
-@router.post("/documents/upload", status_code=201)
-def upload_document(
-    current_user: CurrentUser,
-    tieu_de: str = Form(..., min_length=2, max_length=255),
-    ma_mon_hoc: int = Form(..., gt=0),
-    ma_cong_dong: int = Form(..., gt=0),
-    mo_ta: str = Form(default="", max_length=1000),
-    file: UploadFile = File(...),
-):
-    """
-    Tải lên tài liệu học tập (multipart/form-data).
-    Kiểm tra định dạng (PDF/DOCX/...) và dung lượng <= 20 MB (TC-12, TC-13).
-    """
-    if not file.filename:
-        raise HTTPException(status_code=400, detail="Vui lòng đính kèm tệp tin tài liệu.")
-
-    doc = service.upload_document(
-        user_id=current_user["user_id"],
-        ma_mon_hoc=ma_mon_hoc,
-        ma_cong_dong=ma_cong_dong,
-        tieu_de=tieu_de,
-        mo_ta=mo_ta,
-        file_obj=file.file,
-        filename=file.filename,
-    )
-    return {"ok": True, "document": doc}
-
-
-@router.get("/documents/search")
-@router.get("/documents")
-def search_documents(
-    keyword: str = Query(default=""),
-    ma_mon_hoc: int | None = Query(default=None),
-    ma_cong_dong: int | None = Query(default=None),
-    limit: int = Query(default=20, ge=1, le=100),
-    offset: int = Query(default=0, ge=0),
-):
-    """Tìm kiếm và lọc tài liệu theo từ khóa, môn học, phạm vi cộng đồng."""
-    result = service.search_documents(
-        keyword=keyword,
-        ma_mon_hoc=ma_mon_hoc,
-        ma_cong_dong=ma_cong_dong,
-        limit=limit,
-        offset=offset,
-    )
-    return {"ok": True, **result}
-
-
-@router.get("/documents/{document_id}")
-def get_document(document_id: int, authorization: str = Header(default="")):
-    """Xem chi tiết thông tin tài liệu kèm danh sách đánh giá nhận xét."""
-    uid = None
-    if authorization and authorization[:7].lower() == "bearer ":
-        tok = authorization[7:].strip()
-        if tok:
+    if act == "DOC_DETAIL":
+        doc_id = req_int(payload, "document_id", min_val=1)
+        uid = None
+        if token.strip():
             try:
-                uid = int(decode_and_validate_token(tok)["user_id"])
-            except Exception:
+                user = optional_user(token)
+                uid = int(user["user_id"]) if user else None
+            except AppError:
                 uid = None
-    data = service.get_document_detail(document_id, user_id=uid)
-    return {"ok": True, **data}
+        data = service.get_document_detail(doc_id, user_id=uid)
+        return 200, {"ok": True, **data}
 
+    if act == "DOC_DOWNLOAD":
+        doc_id = req_int(payload, "document_id", min_val=1)
+        file_path, original_filename, download_count = service.prepare_download(doc_id)
+        return FileDownloadResult(
+            file_path=file_path,
+            filename=original_filename,
+            download_count=download_count,
+        )
 
-@router.get("/documents/{document_id}/download")
-def download_document(document_id: int):
-    """
-    Tải tệp tin tài liệu về máy khách (FileResponse).
-    Tự động tăng số lượt tải (SoLuotTai) trong CSDL.
-    """
-    file_path, original_filename, download_count = service.prepare_download(document_id)
-    return FileResponse(
-        path=file_path,
-        filename=original_filename,
-        headers={"X-Download-Count": str(download_count)},
-    )
+    if act == "DOC_DELETE":
+        current_user = verify_token(token)
+        doc_id = req_int(payload, "document_id", min_val=1)
+        return 200, service.delete_document(
+            document_id=doc_id,
+            user_id=current_user["user_id"],
+            user_role=current_user.get("role", "SinhVien"),
+        )
 
+    if act == "DOC_RATE":
+        current_user = verify_token(token)
+        doc_id = req_int(payload, "document_id", min_val=1)
+        result = service.rate_document(
+            document_id=doc_id,
+            user_id=current_user["user_id"],
+            score=req_int(payload, "diem", min_val=1, max_val=5),
+            comment=opt_str(payload, "nhan_xet", default="", max_len=500) or "",
+        )
+        return 200, {"ok": True, **result}
 
-@router.post("/documents/{document_id}/rate")
-def rate_document(
-    document_id: int,
-    payload: RateDocumentRequest,
-    current_user: CurrentUser,
-):
-    """
-    Đánh giá tài liệu từ 1 đến 5 sao và để lại nhận xét.
-    Ràng buộc UNIQUE: mỗi sinh viên chỉ được đánh giá 1 lần (TC-14).
-    """
-    result = service.rate_document(
-        document_id=document_id,
-        user_id=current_user["user_id"],
-        score=payload.diem,
-        comment=payload.nhan_xet,
-    )
-    return {"ok": True, **result}
+    raise AppError(404, f"Không tìm thấy lệnh M04.{act}.")

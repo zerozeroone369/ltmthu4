@@ -1,6 +1,9 @@
 """PostgreSQL Model (psycopg) cho M2: Cây Cộng đồng 5 Cấp (Trường → Lớp) (Duy)."""
 from __future__ import annotations
 
+import threading
+import time
+
 import psycopg
 
 from src.Shared.config.db import get_conn, get_database_url
@@ -11,6 +14,37 @@ _COMMUNITY_COLS = """
     "MaCongDong", "MaCongDongCha", "KyHieu", "TenCongDong",
     "CapDo", "NamBatDau", "TrangThai"
 """
+
+_CACHE_LOCK = threading.Lock()
+_ACTIVE_ROWS_CACHE: tuple[list[dict], float] | None = None
+_CACHE_TTL_SECONDS = 30.0
+
+
+def invalidate_community_cache() -> None:
+    global _ACTIVE_ROWS_CACHE
+    with _CACHE_LOCK:
+        _ACTIVE_ROWS_CACHE = None
+
+
+def _get_cached_active_communities() -> list[dict]:
+    global _ACTIVE_ROWS_CACHE
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        if _ACTIVE_ROWS_CACHE is not None and (now - _ACTIVE_ROWS_CACHE[1]) < _CACHE_TTL_SECONDS:
+            return [dict(r) for r in _ACTIVE_ROWS_CACHE[0]]
+    with get_conn() as conn, conn.cursor() as cur:
+        cur.execute(
+            f"""
+            SELECT {_COMMUNITY_COLS}
+            FROM "CongDong"
+            WHERE "TrangThai" = 'DangHoatDong'
+            ORDER BY COALESCE("MaCongDongCha", 0) ASC, "TenCongDong" ASC, "MaCongDong" ASC
+            """
+        )
+        rows = list(cur.fetchall())
+    with _CACHE_LOCK:
+        _ACTIVE_ROWS_CACHE = ([dict(r) for r in rows], time.monotonic())
+    return rows
 
 
 def get_module_health() -> dict:
@@ -34,12 +68,18 @@ def get_community_by_id(community_id: int) -> dict | None:
 
 def get_community_children(parent_id: int | None = None, include_inactive: bool = False) -> list[dict]:
     """Fetch direct child CongDong rows (or root Truong nodes when parent_id is None)."""
+    if not include_inactive:
+        rows = _get_cached_active_communities()
+        matched = [
+            r
+            for r in rows
+            if (r.get("MaCongDongCha") is None if parent_id is None else r.get("MaCongDongCha") == parent_id)
+        ]
+        matched.sort(key=lambda r: (r.get("TenCongDong") or "").lower())
+        return matched
+
     clauses: list[str] = ['"MaCongDongCha" IS NULL' if parent_id is None else '"MaCongDongCha" = %s']
     params: list[object] = [] if parent_id is None else [parent_id]
-    if not include_inactive:
-        clauses.append('"TrangThai" = %s')
-        params.append("DangHoatDong")
-
     where_sql = " AND ".join(clauses)
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
@@ -58,6 +98,9 @@ def list_communities(
     include_inactive: bool = True,
 ) -> list[dict]:
     """Query CongDong nodes with optional level, parent, status, and keyword filters."""
+    if not include_inactive and not cap_do and not trang_thai and parent_id is None and not search.strip():
+        return _get_cached_active_communities()
+
     clauses: list[str] = []
     params: list[object] = []
 
@@ -228,6 +271,7 @@ def hard_delete_community(community_id: int) -> dict | None:
             )
             row = cur.fetchone()
             conn.commit()
+            invalidate_community_cache()
             return row
         except psycopg.errors.ForeignKeyViolation as exc:
             conn.rollback()
@@ -260,6 +304,7 @@ def create_community(data: dict) -> dict:
             )
             row = cur.fetchone()
             conn.commit()
+            invalidate_community_cache()
             return row
         except psycopg.errors.Error as exc:
             conn.rollback()
@@ -287,6 +332,7 @@ def update_community(community_id: int, fields: dict) -> dict | None:
             )
             row = cur.fetchone()
             conn.commit()
+            invalidate_community_cache()
             return row
         except psycopg.errors.Error as exc:
             conn.rollback()
@@ -327,4 +373,5 @@ def deactivate_community(community_id: int, cascade: bool = False) -> list[dict]
             row = cur.fetchone()
             rows = [row] if row else []
         conn.commit()
+        invalidate_community_cache()
         return rows

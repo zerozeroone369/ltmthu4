@@ -1,19 +1,18 @@
 """Tkinter + CustomTkinter Desktop View cho M10: Trung tâm Quản trị & Kiểm duyệt (Admin Console) (Nguyễn Ngô Tú Anh)."""
 from __future__ import annotations
 
+import csv
+import os
 import tkinter as tk
-import urllib.parse
-from tkinter import messagebox, ttk
+from datetime import datetime
+from tkinter import filedialog, messagebox, ttk
 
 import customtkinter as ctk
 
 from client_ui import PALETTE, UI_FONT, release_tk_variables, ui_font
-from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import (
-    http_json,
-    run_async_tk,
-)
 from src.Modules.M02_CongDong_5Cap__Duy.Views.m02_view import Module02View
 from src.Modules.M07_Campus__Bao.Views.m07_view import Module07View
+from src.Shared.tcp_view_client import run_async_tk, tcp_command
 
 
 _ROLE_VI = {"SinhVien": "Sinh viên", "QuanTriVien": "Quản trị viên"}
@@ -34,6 +33,64 @@ _TAB_ORDER = (
 )
 _LABEL_TO_TAB = {label: key for key, label in _TAB_ORDER}
 _TAB_TO_LABEL = {key: label for key, label in _TAB_ORDER}
+
+
+def export_users_to_csv(rows: list[dict], filepath: str) -> int:
+    """Export M10 users table rows to UTF-8 BOM CSV (Excel-friendly Vietnamese)."""
+    headers = ["ID", "Họ tên", "Email", "MSSV", "Lớp", "Vai trò", "Trạng thái"]
+    with open(filepath, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        for row in rows:
+            writer.writerow(
+                [
+                    row.get("MaNguoiDung", ""),
+                    row.get("HoTen") or "",
+                    row.get("Email") or "",
+                    row.get("MaSinhVien") or "",
+                    row.get("TenLop") or "-",
+                    _ROLE_VI.get(row.get("VaiTro") or "", row.get("VaiTro") or ""),
+                    _USER_STATUS_VI.get(row.get("TrangThai") or "", row.get("TrangThai") or ""),
+                ]
+            )
+    return len(rows)
+
+
+def export_reports_to_csv(rows: list[dict], filepath: str) -> int:
+    """Export M10 moderation reports to UTF-8 BOM CSV (Excel-friendly Vietnamese)."""
+    headers = [
+        "Mã báo cáo",
+        "Loại nội dung",
+        "ID nội dung",
+        "Người báo cáo",
+        "Chủ nội dung",
+        "Lý do",
+        "Chi tiết",
+        "Trạng thái",
+        "Quyết định",
+        "Ghi chú xử lý",
+        "Admin xử lý",
+    ]
+    with open(filepath, "w", encoding="utf-8-sig", newline="") as f:
+        writer = csv.writer(f)
+        writer.writerow(headers)
+        for row in rows:
+            writer.writerow(
+                [
+                    row.get("MaBaoCao", ""),
+                    row.get("LoaiNoiDung") or "",
+                    row.get("IdNoiDung") or "",
+                    row.get("TenNguoiBaoCao") or "",
+                    row.get("TenChuNoiDung") or "",
+                    row.get("LyDo") or "",
+                    row.get("ChiTiet") or "",
+                    _REPORT_STATUS_VI.get(row.get("TrangThai") or "", row.get("TrangThai") or ""),
+                    _DECISION_VI.get(row.get("QuyetDinh") or "", row.get("QuyetDinh") or "-"),
+                    row.get("GhiChuXuLy") or "",
+                    row.get("TenAdminXuLy") or "",
+                ]
+            )
+    return len(rows)
 
 
 class _NotebookProxy:
@@ -75,14 +132,14 @@ class Module10View(ttk.Frame):
     def __init__(
         self,
         parent,
-        server_url: str = "http://127.0.0.1:8000",
+        server_url: str = "127.0.0.1:9000",
         auth_token: str = "",
         get_token=None,
         get_server_url=None,
         embedded_shell: bool = False,
     ):
         super().__init__(parent)
-        self.server_url = server_url or "http://127.0.0.1:8000"
+        self.server_url = server_url or "127.0.0.1:9000"
         self.auth_token = auth_token
         self._get_token_cb = get_token
         self._get_server_url_cb = get_server_url
@@ -520,6 +577,21 @@ class Module10View(ttk.Frame):
             width=144,
         ).pack(side="left")
 
+        ctk.CTkButton(
+            actions,
+            text="Xuất CSV",
+            command=self.export_users_csv,
+            fg_color="#FFFFFF",
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["admin"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            font=ui_font(12, "bold"),
+            corner_radius=8,
+            height=34,
+            width=96,
+        ).pack(side="right")
+
     def _build_reports_tab(self) -> None:
         wrap = ctk.CTkFrame(self.reports_tab, fg_color="transparent")
         wrap.pack(fill="both", expand=True, padx=20, pady=14)
@@ -693,6 +765,21 @@ class Module10View(ttk.Frame):
             self._mod_btns[code] = b
         self._set_mod_buttons_state(enabled=False)
 
+        ctk.CTkButton(
+            btn_row,
+            text="Xuất CSV",
+            command=self.export_reports_csv,
+            fg_color="#FFFFFF",
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["admin"],
+            border_width=1,
+            border_color=PALETTE["border_strong"],
+            font=ui_font(12, "bold"),
+            corner_radius=8,
+            height=34,
+            width=96,
+        ).pack(side="right")
+
     def _embed_m02_m07(self) -> None:
         try:
             self._m02_view = Module02View(
@@ -732,13 +819,12 @@ class Module10View(ttk.Frame):
             params["vai_tro"] = self.u_role.get()
         if self.u_status.get() != "Tất cả":
             params["trang_thai"] = self.u_status.get()
-        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
-        url = f"{self._server_url()}/api/m10/admin/users{qs}"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
             if status != 200:
-                self._set_status(data.get("detail", f"Không tải được tài khoản (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Không tải được tài khoản (mã {status})."), True)
                 return
             for iid in self.users_tree.get_children():
                 self.users_tree.delete(iid)
@@ -771,7 +857,7 @@ class Module10View(ttk.Frame):
             )
             self._set_status(f"Đã tải {len(data.get('items', []))} tài khoản.", False)
 
-        self._run_async(lambda: http_json(url, "GET", token=tok), on_done)
+        self._run_async(lambda: tcp_command(addr, "M10", "ADMIN_USERS_LIST", params, token=tok, retries=2), on_done)
 
     def _update_selected_user_lock(self, trang_thai: str) -> None:
         sel = self.users_tree.selection()
@@ -785,7 +871,7 @@ class Module10View(ttk.Frame):
             return
 
         tok = self._token()
-        url = f"{self._server_url()}/api/m10/admin/users/{uid}/lock"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -793,11 +879,14 @@ class Module10View(ttk.Frame):
                 self._set_status(data.get("message", "Cập nhật trạng thái thành công."), False)
                 self.load_users()
             else:
-                msg = data.get("detail", f"Thao tác thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Thao tác thất bại (mã {status}).")
                 messagebox.showerror("Không thể thực hiện", msg)
                 self._set_status(msg, True)
 
-        self._run_async(lambda: http_json(url, "PUT", {"trang_thai": trang_thai}, token=tok), on_done)
+        self._run_async(
+            lambda: tcp_command(addr, "M10", "ADMIN_USER_LOCK", {"user_id": uid, "trang_thai": trang_thai}, token=tok),
+            on_done,
+        )
 
     def _update_selected_user_role(self, vai_tro: str) -> None:
         sel = self.users_tree.selection()
@@ -810,7 +899,7 @@ class Module10View(ttk.Frame):
             return
 
         tok = self._token()
-        url = f"{self._server_url()}/api/m10/admin/users/{uid}/role"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -818,11 +907,14 @@ class Module10View(ttk.Frame):
                 self._set_status(data.get("message", "Đổi vai trò thành công."), False)
                 self.load_users()
             else:
-                msg = data.get("detail", f"Đổi vai trò thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Đổi vai trò thất bại (mã {status}).")
                 messagebox.showerror("Không thể thực hiện", msg)
                 self._set_status(msg, True)
 
-        self._run_async(lambda: http_json(url, "PUT", {"vai_tro": vai_tro}, token=tok), on_done)
+        self._run_async(
+            lambda: tcp_command(addr, "M10", "ADMIN_USER_ROLE", {"user_id": uid, "vai_tro": vai_tro}, token=tok),
+            on_done,
+        )
 
     def load_reports(self) -> None:
         tok = self._token()
@@ -835,13 +927,12 @@ class Module10View(ttk.Frame):
             params["trang_thai"] = self.r_status.get()
         if self.r_type.get() != "Tất cả":
             params["loai_noi_dung"] = self.r_type.get()
-        qs = f"?{urllib.parse.urlencode(params)}" if params else ""
-        url = f"{self._server_url()}/api/m10/admin/reports{qs}"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
             if status != 200:
-                self._set_status(data.get("detail", f"Không tải được báo cáo (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Không tải được báo cáo (mã {status})."), True)
                 return
             for iid in self.reports_tree.get_children():
                 self.reports_tree.delete(iid)
@@ -870,7 +961,7 @@ class Module10View(ttk.Frame):
             )
             self._set_status(f"Đã tải {len(data.get('items', []))} báo cáo vi phạm.", False)
 
-        self._run_async(lambda: http_json(url, "GET", token=tok), on_done)
+        self._run_async(lambda: tcp_command(addr, "M10", "ADMIN_REPORTS_LIST", params, token=tok, retries=2), on_done)
 
     def _on_select_report(self, _event=None) -> None:
         sel = self.reports_tree.selection()
@@ -905,8 +996,8 @@ class Module10View(ttk.Frame):
             return
 
         tok = self._token()
-        url = f"{self._server_url()}/api/m10/admin/reports/{rid}"
-        payload = {"quyet_dinh": quyet_dinh, "ghi_chu_xu_ly": self.r_note.get().strip() or None}
+        addr = self._server_url()
+        payload = {"report_id": rid, "quyet_dinh": quyet_dinh, "ghi_chu_xu_ly": self.r_note.get().strip() or None}
 
         def on_done(res):
             status, data = res
@@ -916,8 +1007,50 @@ class Module10View(ttk.Frame):
                 self.load_reports()
                 self.load_users()
             else:
-                msg = data.get("detail", f"Xử lý báo cáo thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Xử lý báo cáo thất bại (mã {status}).")
                 messagebox.showerror("Không thể xử lý", msg)
                 self._set_status(msg, True)
 
-        self._run_async(lambda: http_json(url, "PUT", payload, token=tok), on_done)
+        self._run_async(lambda: tcp_command(addr, "M10", "ADMIN_REPORT_MODERATE", payload, token=tok), on_done)
+
+    def export_users_csv(self) -> None:
+        rows = list(self._users_by_id.values())
+        if not rows:
+            self._set_status("Chưa có dữ liệu tài khoản để xuất CSV.", True)
+            return
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filepath = filedialog.asksaveasfilename(
+            parent=self.winfo_toplevel(),
+            title="Xuất danh sách tài khoản (CSV)",
+            defaultextension=".csv",
+            initialfile=f"studentlife_users_{stamp}.csv",
+            filetypes=[("CSV UTF-8 (Excel)", "*.csv"), ("Tất cả tệp", "*.*")],
+        )
+        if not filepath:
+            return
+        try:
+            count = export_users_to_csv(rows, filepath)
+            self._set_status(f"Đã xuất {count} tài khoản ra {os.path.basename(filepath)}.", False)
+        except OSError as exc:
+            self._set_status(f"Lỗi ghi tệp CSV: {exc}", True)
+
+    def export_reports_csv(self) -> None:
+        rows = list(self._reports_by_id.values())
+        if not rows:
+            self._set_status("Chưa có dữ liệu báo cáo vi phạm để xuất CSV.", True)
+            return
+        stamp = datetime.now().strftime("%Y%m%d_%H%M%S")
+        filepath = filedialog.asksaveasfilename(
+            parent=self.winfo_toplevel(),
+            title="Xuất danh sách báo cáo vi phạm (CSV)",
+            defaultextension=".csv",
+            initialfile=f"studentlife_reports_{stamp}.csv",
+            filetypes=[("CSV UTF-8 (Excel)", "*.csv"), ("Tất cả tệp", "*.*")],
+        )
+        if not filepath:
+            return
+        try:
+            count = export_reports_to_csv(rows, filepath)
+            self._set_status(f"Đã xuất {count} báo cáo vi phạm ra {os.path.basename(filepath)}.", False)
+        except OSError as exc:
+            self._set_status(f"Lỗi ghi tệp CSV: {exc}", True)

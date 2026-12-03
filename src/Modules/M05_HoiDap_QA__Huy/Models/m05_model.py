@@ -310,9 +310,13 @@ def add_upvote(ma_cau_tra_loi: int, ma_nguoi_dung: int) -> int:
             """
             INSERT INTO "BinhChonCauTraLoi" ("MaCauTraLoi", "MaNguoiDung", "NgayTao")
             VALUES (%s, %s, NOW())
+            ON CONFLICT ("MaCauTraLoi", "MaNguoiDung") DO NOTHING
+            RETURNING "MaCauTraLoi"
             """,
             (ma_cau_tra_loi, ma_nguoi_dung),
         )
+        if cur.fetchone() is None:
+            raise ValueError("DUPLICATE_UPVOTE")
         cur.execute(
             """
             UPDATE "CauTraLoi"

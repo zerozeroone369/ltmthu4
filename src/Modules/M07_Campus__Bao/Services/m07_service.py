@@ -3,8 +3,7 @@ from __future__ import annotations
 
 from datetime import datetime
 
-from fastapi import BackgroundTasks, HTTPException
-
+from src.Shared.errors import AppError
 from src.Shared.middlewares.realtime_helper import manager
 
 from ..Models import m07_model as model
@@ -12,10 +11,10 @@ from ..Models import m07_permissions as permissions
 from ..Models.m07_model import CampusDomainError
 
 
-async def _push_campus_notifications(notifications: list[dict]) -> None:
+def _push_campus_notifications(notifications: list[dict]) -> None:
     for item in notifications:
         try:
-            await manager.send_notification(
+            manager.send_notification(
                 str(item["MaNguoiNhan"]),
                 "campus_post",
                 {
@@ -31,7 +30,7 @@ async def _push_campus_notifications(notifications: list[dict]) -> None:
 def _validate_category(danh_muc: str) -> str:
     val = danh_muc.strip()
     if val not in model.CAMPUS_CATEGORIES:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"Danh mục tin Campus phải thuộc {list(model.CAMPUS_CATEGORIES)}.",
         )
@@ -41,7 +40,7 @@ def _validate_category(danh_muc: str) -> str:
 def _validate_status(trang_thai: str) -> str:
     val = trang_thai.strip()
     if val not in model.CAMPUS_STATUSES:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"Trạng thái tin Campus phải thuộc {list(model.CAMPUS_STATUSES)}.",
         )
@@ -67,7 +66,7 @@ def resolve_user_permissions(user: dict) -> dict:
 def _require_category_access(user: dict, danh_muc: str | None = None) -> dict:
     perms = resolve_user_permissions(user)
     if not perms["can_manage_any"]:
-        raise HTTPException(
+        raise AppError(
             status_code=403,
             detail=(
                 "Bạn không có quyền quản trị chuyên mục Campus nào. "
@@ -76,7 +75,7 @@ def _require_category_access(user: dict, danh_muc: str | None = None) -> dict:
         )
     if danh_muc is not None and danh_muc not in perms["allowed_categories"]:
         allowed_txt = ", ".join(perms["allowed_categories"])
-        raise HTTPException(
+        raise AppError(
             status_code=403,
             detail=f"Bạn chỉ được phép quản trị chuyên mục [{allowed_txt}], không có quyền trên '{danh_muc}'.",
         )
@@ -155,7 +154,7 @@ def create_campus_news(
     noi_dung: str,
     ngay_het_han: datetime | None = None,
     trang_thai: str = "CongBo",
-    background_tasks: BackgroundTasks | None = None,
+    background_tasks: object | None = None,
 ) -> dict:
     cat = _validate_category(danh_muc)
     _require_category_access(actor, cat)
@@ -163,9 +162,9 @@ def create_campus_news(
     title = tieu_de.strip()
     body = noi_dung.strip()
     if not title:
-        raise HTTPException(status_code=400, detail="Tiêu đề tin Campus không được để trống.")
+        raise AppError(status_code=400, detail="Tiêu đề tin Campus không được để trống.")
     if not body:
-        raise HTTPException(status_code=400, detail="Nội dung tin Campus không được để trống.")
+        raise AppError(status_code=400, detail="Nội dung tin Campus không được để trống.")
 
     try:
         res = model.create_campus_news_transaction(
@@ -179,12 +178,12 @@ def create_campus_news(
         )
     except CampusDomainError as exc:
         if exc.code == "COMMUNITY_NOT_FOUND":
-            raise HTTPException(status_code=404, detail="Phạm vi cộng đồng không tồn tại hoặc đã ngừng hoạt động.") from exc
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise AppError(status_code=404, detail="Phạm vi cộng đồng không tồn tại hoặc đã ngừng hoạt động.") from exc
+        raise AppError(status_code=400, detail=str(exc)) from exc
 
     notifications = res.get("notifications") or []
-    if background_tasks is not None and notifications:
-        background_tasks.add_task(_push_campus_notifications, notifications)
+    if notifications:
+        _push_campus_notifications(notifications)
 
     return {
         "ok": True,
@@ -217,12 +216,12 @@ def update_campus_news(
     if tieu_de is not None:
         clean_title = tieu_de.strip()
         if not clean_title:
-            raise HTTPException(status_code=400, detail="Tiêu đề tin Campus không được để trống.")
+            raise AppError(status_code=400, detail="Tiêu đề tin Campus không được để trống.")
         fields["TieuDe"] = clean_title
     if noi_dung is not None:
         clean_body = noi_dung.strip()
         if not clean_body:
-            raise HTTPException(status_code=400, detail="Nội dung tin Campus không được để trống.")
+            raise AppError(status_code=400, detail="Nội dung tin Campus không được để trống.")
         fields["NoiDung"] = clean_body
     if ngay_het_han is not None:
         fields["NgayHetHan"] = ngay_het_han
@@ -230,22 +229,22 @@ def update_campus_news(
         fields["TrangThai"] = _validate_status(trang_thai)
 
     if not fields:
-        raise HTTPException(status_code=400, detail="Không có trường dữ liệu nào cần cập nhật.")
+        raise AppError(status_code=400, detail="Không có trường dữ liệu nào cần cập nhật.")
 
     existing = model.get_campus_news_by_id(news_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bản tin Campus.")
+        raise AppError(status_code=404, detail="Không tìm thấy bản tin Campus.")
     _require_category_access(actor, existing["DanhMuc"])
 
     try:
         updated = model.update_campus_news(news_id=news_id, fields=fields)
     except CampusDomainError as exc:
         if exc.code == "COMMUNITY_NOT_FOUND":
-            raise HTTPException(status_code=404, detail="Phạm vi cộng đồng không tồn tại hoặc đã ngừng hoạt động.") from exc
-        raise HTTPException(status_code=400, detail=str(exc)) from exc
+            raise AppError(status_code=404, detail="Phạm vi cộng đồng không tồn tại hoặc đã ngừng hoạt động.") from exc
+        raise AppError(status_code=400, detail=str(exc)) from exc
 
     if not updated:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bản tin Campus.")
+        raise AppError(status_code=404, detail="Không tìm thấy bản tin Campus.")
 
     return {
         "ok": True,
@@ -258,12 +257,12 @@ def delete_campus_news(*, actor: dict, news_id: int, hard_delete: bool = False) 
     _require_category_access(actor)
     existing = model.get_campus_news_by_id(news_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bản tin Campus.")
+        raise AppError(status_code=404, detail="Không tìm thấy bản tin Campus.")
     _require_category_access(actor, existing["DanhMuc"])
 
     removed = model.delete_campus_news(news_id=news_id, hard_delete=hard_delete)
     if not removed:
-        raise HTTPException(status_code=404, detail="Không tìm thấy bản tin Campus.")
+        raise AppError(status_code=404, detail="Không tìm thấy bản tin Campus.")
     msg = (
         f"Đã xóa vĩnh viễn bản tin Campus #{news_id}."
         if hard_delete
@@ -299,7 +298,7 @@ def assign_user_categories(*, user_id: int, categories: list[str]) -> dict:
     validated = [_validate_category(cat) for cat in categories]
     target = model.get_user_basic_by_id(user_id)
     if not target or target.get("TrangThai") != "HoatDong":
-        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản đang hoạt động.")
+        raise AppError(status_code=404, detail="Không tìm thấy tài khoản đang hoạt động.")
 
     saved = permissions.set_user_categories(user_id, validated)
     label = ", ".join(saved) if saved else "(Không có chuyên mục nào)"

@@ -4,13 +4,12 @@ from __future__ import annotations
 import json
 import queue
 import threading
+import time
 import tkinter as tk
 from tkinter import ttk
 from typing import Callable
 
 import customtkinter as ctk
-from websockets.exceptions import InvalidStatus, WebSocketException
-from websockets.sync.client import connect
 
 from client_ui import (
     PALETTE,
@@ -19,14 +18,22 @@ from client_ui import (
     release_tk_variables,
     ui_font,
 )
-from src.Shared.client_api import ApiError, path_segment, query_path, request_json
+from src.Shared.tcp_view_client import TCPClientError, tcp_request
+from src.Shared.tcp_client import TCPRealtimeStream
 
 _NOTIF_TYPE_LABELS = {
     "TinNhan": "Tin nhắn",
+    "TIN_NHAN": "Tin nhắn",
     "BinhLuan": "Bình luận",
+    "BinhLuanBaiViet": "Bình luận",
     "TuongTac": "Tương tác",
+    "ThichBaiViet": "Thích bài viết",
     "KetBan": "Kết bạn",
+    "LoiMoiKetBan": "Lời mời kết bạn",
+    "ChapNhanKetBan": "Chấp nhận kết bạn",
     "HoiDap": "Hỏi đáp",
+    "TraLoiCauHoi": "Trả lời Q&A",
+    "DapAnDung": "Đáp án đúng",
     "NhomHoc": "Nhóm học",
     "Campus": "Campus",
     "KiemDuyet": "Kiểm duyệt",
@@ -45,6 +52,7 @@ class Module09View(ttk.Frame):
         server_url_provider: Callable[[], str] | None = None,
         get_current_user: Callable[[], dict | None] | None = None,
         on_unread_count_changed: Callable[[int], None] | None = None,
+        on_realtime_toast: Callable[..., None] | None = None,
         embedded_shell: bool = False,
     ):
         super().__init__(parent)
@@ -53,6 +61,7 @@ class Module09View(ttk.Frame):
         self.server_url_provider = server_url_provider or (lambda: self.server_url)
         self._get_current_user = get_current_user or (lambda: None)
         self._on_unread_count_changed = on_unread_count_changed
+        self._on_realtime_toast = on_realtime_toast
         self._embedded_shell = embedded_shell
 
         self._events: queue.Queue = queue.Queue()
@@ -69,10 +78,15 @@ class Module09View(ttk.Frame):
 
         self._inbox_entries: list[dict] = []
         self._unread_by_conv: dict[tuple[str, int], int] = {}
+        self._online_user_ids: set[int] = set()
         self._active_conv: tuple[str, int] | None = None
         self._active_conv_title: str = ""
         self._notifications_raw: list[dict] = []
         self._drain_after_id: str | None = None
+        self._last_typing_sent: float = 0.0
+        self._typing_active_sent: bool = False
+        self._typing_clear_after_id: str | None = None
+        self._typing_stop_after_id: str | None = None
 
         self._build_ui()
         self.bind("<Destroy>", self._on_destroy_event)
@@ -82,6 +96,16 @@ class Module09View(ttk.Frame):
         if event.widget is self:
             self._cleanup_resources()
 
+    def _cancel_typing_timers(self) -> None:
+        for attr in ("_typing_clear_after_id", "_typing_stop_after_id"):
+            timer_id = getattr(self, attr, None)
+            if timer_id:
+                try:
+                    self.after_cancel(timer_id)
+                except tk.TclError:
+                    pass
+                setattr(self, attr, None)
+
     def _cleanup_resources(self) -> None:
         if self._drain_after_id:
             try:
@@ -89,6 +113,7 @@ class Module09View(ttk.Frame):
             except tk.TclError:
                 pass
             self._drain_after_id = None
+        self._cancel_typing_timers()
         self.close_websocket()
         self._clear_queue(self._events)
         release_tk_variables(self)
@@ -281,15 +306,28 @@ class Module09View(ttk.Frame):
         right.pack(side="left", fill="both", expand=True)
 
         conv_hdr = ctk.CTkFrame(right, fg_color="transparent")
-        conv_hdr.pack(fill="x", padx=16, pady=12)
+        conv_hdr.pack(fill="x", padx=16, pady=10)
+
+        title_col = ctk.CTkFrame(conv_hdr, fg_color="transparent")
+        title_col.pack(side="left", fill="x", expand=True)
 
         self.conv_title_lbl = ctk.CTkLabel(
-            conv_hdr,
+            title_col,
             text="Chọn cuộc trò chuyện",
             font=ui_font(14, "bold"),
             text_color=PALETTE["text_main"],
+            anchor="w",
         )
-        self.conv_title_lbl.pack(side="left")
+        self.conv_title_lbl.pack(anchor="w")
+
+        self.conv_sub_lbl = ctk.CTkLabel(
+            title_col,
+            text="",
+            font=ui_font(11),
+            text_color=PALETTE["text_light"],
+            anchor="w",
+        )
+        self.conv_sub_lbl.pack(anchor="w")
 
         ws_right = ctk.CTkFrame(conv_hdr, fg_color="transparent")
         ws_right.pack(side="right")
@@ -307,7 +345,7 @@ class Module09View(ttk.Frame):
         ctk.CTkButton(
             ws_right,
             text="Kết nối lại",
-            command=self.connect_websocket,
+            command=self.force_reconnect,
             fg_color=PALETTE["bg_subtle"],
             hover_color=PALETTE["bg_hover"],
             text_color=PALETTE["text_muted"],
@@ -396,7 +434,7 @@ class Module09View(ttk.Frame):
         composer.pack(fill="x", padx=14, pady=10)
 
         self.message_var = tk.StringVar()
-        entry = ctk.CTkEntry(
+        self.msg_entry = ctk.CTkEntry(
             composer,
             textvariable=self.message_var,
             placeholder_text="Nhập tin nhắn...",
@@ -407,8 +445,9 @@ class Module09View(ttk.Frame):
             text_color=PALETTE["text_main"],
             font=ui_font(13),
         )
-        entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
-        entry.bind("<Return>", lambda _event: self.send_message())
+        self.msg_entry.pack(side="left", fill="x", expand=True, padx=(0, 8))
+        self.msg_entry.bind("<Return>", lambda _event: self.send_message())
+        self.msg_entry.bind("<KeyRelease>", self._on_composer_key_release)
         ctk.CTkButton(
             composer,
             text="Gửi",
@@ -517,7 +556,7 @@ class Module09View(ttk.Frame):
         sb_n.pack(side="right", fill="y")
         self.notifications_tree.bind("<Double-1>", lambda _e: self.mark_selected_read())
 
-    def _request_async(self, method: str, path: str, payload: dict | None, on_success) -> None:
+    def _request_async(self, module: str, action: str, payload: dict | None, on_success, *, retries: int = 0) -> None:
         token = self.token_provider().strip()
         server_url = self.server_url_provider().strip()
         if not token or not server_url:
@@ -526,23 +565,13 @@ class Module09View(ttk.Frame):
 
         def worker() -> None:
             try:
-                result = request_json(server_url, method, path, token, payload)
-            except ApiError as exc:
+                result = tcp_request(server_url, module, action, token=token, payload=payload, retries=retries)
+            except TCPClientError as exc:
                 self._events.put((req_seq, "error", str(exc)))
             else:
                 self._events.put((req_seq, "callback", on_success, result))
 
-        threading.Thread(target=worker, name="m09-http", daemon=True).start()
-
-    def _ws_url(self, server_url: str) -> str:
-        base = server_url.strip().rstrip("/")
-        if base.startswith("https://"):
-            base = "wss://" + base[len("https://"):]
-        elif base.startswith("http://"):
-            base = "ws://" + base[len("http://"):]
-        elif not base.startswith(("ws://", "wss://")):
-            raise ValueError("Server URL phải bắt đầu bằng http:// hoặc https://.")
-        return f"{base}/ws"
+        threading.Thread(target=worker, name="m09-tcp-cmd", daemon=True).start()
 
     def _sync_ws_targets(self) -> tuple[str, str]:
         server_url = self.server_url_provider().strip()
@@ -588,10 +617,13 @@ class Module09View(ttk.Frame):
         self._session_seq += 1
         server_url, token = self._sync_ws_targets()
         if not token or not server_url:
+            self._cancel_typing_timers()
             self.close_websocket()
             self._clear_queue(self._events)
             self._inbox_entries = []
             self._unread_by_conv.clear()
+            self._online_user_ids.clear()
+            self._typing_active_sent = False
             self._active_conv = None
             self._active_conv_title = ""
             self._notifications_raw = []
@@ -600,6 +632,7 @@ class Module09View(ttk.Frame):
             self.target_id_var.set("")
             self.message_var.set("")
             self.conv_title_lbl.configure(text="Chọn cuộc trò chuyện")
+            self._refresh_conv_status_lbl()
             self.chat_text.configure(state="normal")
             self.chat_text.delete("1.0", "end")
             self.chat_text.configure(state="disabled")
@@ -618,6 +651,22 @@ class Module09View(ttk.Frame):
         self.load_inbox()
         self.load_notifications()
 
+    def force_reconnect(self) -> None:
+        """Đóng kênh TCP Realtime cũ và mở lại kết nối TCP Socket mới ngay lập tức."""
+        self.close_websocket()
+        self.connect_websocket()
+
+    def ensure_connected(self) -> None:
+        """Đảm bảo luồng TCP Realtime luôn hoạt động khi đã có phiên đăng nhập hợp lệ."""
+        server_url, token = self._sync_ws_targets()
+        if not token or not server_url:
+            return
+        if self._ws_connected and self._ws_thread is not None and self._ws_thread.is_alive():
+            if self._ws_session_key == (server_url, token):
+                return
+        if self._ws_thread is None or not self._ws_thread.is_alive() or self._ws_session_key != (server_url, token):
+            self.connect_websocket()
+
     def connect_websocket(self) -> None:
         server_url, token = self._sync_ws_targets()
         if not token or not server_url:
@@ -634,69 +683,53 @@ class Module09View(ttk.Frame):
         self._ws_thread = threading.Thread(
             target=self._websocket_worker,
             args=(self._stop, req_seq),
-            name="m09-websocket",
+            name="m09-tcp-stream",
             daemon=True,
         )
         self._ws_thread.start()
         self._set_ws_pill(False, "Đang kết nối...")
 
     def _websocket_worker(self, stop: threading.Event, req_seq: int) -> None:
+        backoff = 2.0
         while not stop.is_set():
             with self._ws_lock:
-                server_url = self._ws_target_url
+                server_addr = self._ws_target_url
                 token = self._ws_target_token
-            if not server_url or not token:
+            if not server_addr or not token:
                 return
             try:
-                url = self._ws_url(server_url)
-            except ValueError as exc:
-                if not stop.is_set():
-                    self._events.put((req_seq, "status", str(exc)))
-                return
-            headers = {"Authorization": f"Bearer {token}"}
-            try:
-                with connect(
-                    url,
-                    additional_headers=headers,
-                    open_timeout=10,
-                    close_timeout=3,
-                    ping_interval=20,
-                ) as websocket:
+                with TCPRealtimeStream(server_addr, token, timeout=18.0) as stream:
+                    backoff = 2.0
+                    last_ping = time.monotonic()
                     with self._ws_lock:
-                        self._active_ws = websocket
+                        self._active_ws = stream
                     if not stop.is_set():
-                        self._events.put((req_seq, "socket_state", True, "Trực tuyến"))
+                        self._events.put((req_seq, "socket_state", True, "TCP Trực tuyến"))
                     while not stop.is_set():
                         while True:
                             try:
                                 outgoing = self._outgoing.get_nowait()
                             except queue.Empty:
                                 break
-                            websocket.send(json.dumps(outgoing, ensure_ascii=False))
-                        try:
-                            raw = websocket.recv(timeout=0.25)
-                        except TimeoutError:
+                            stream.send_event_packet(outgoing)
+                        if time.monotonic() - last_ping >= 20.0:
+                            stream.send_ping()
+                            last_ping = time.monotonic()
+                        event = stream.recv_event(timeout=0.25)
+                        if event is None:
                             continue
-                        try:
-                            event = json.loads(raw)
-                        except (TypeError, UnicodeDecodeError, json.JSONDecodeError):
-                            continue
+                        if event.get("event") == "auth_error":
+                            if not stop.is_set():
+                                self._events.put((req_seq, "socket_state", False, "Phiên hết hạn"))
+                            stop.set()
+                            return
                         if not stop.is_set():
                             self._events.put((req_seq, "ws_event", event))
-            except InvalidStatus as exc:
-                status_code = getattr(getattr(exc, "response", None), "status_code", None)
+            except (OSError, ValueError):
                 if not stop.is_set():
-                    self._events.put(
-                        (req_seq, "socket_state", False, "Phiên hết hạn" if status_code in {401, 403} else "Đang thử lại")
-                    )
-                if status_code in {401, 403}:
-                    stop.set()
-                    return
-                stop.wait(3)
-            except (OSError, TimeoutError, ValueError, WebSocketException):
-                if not stop.is_set():
-                    self._events.put((req_seq, "socket_state", False, "Đang kết nối lại..."))
-                stop.wait(3)
+                    self._events.put((req_seq, "socket_state", False, "Đang kết nối lại TCP..."))
+                stop.wait(backoff)
+                backoff = min(backoff * 1.5, 6.0)
             finally:
                 with self._ws_lock:
                     self._active_ws = None
@@ -715,8 +748,22 @@ class Module09View(ttk.Frame):
             if kind == "status":
                 self.status_var.set(item[2])
             elif kind == "socket_state":
+                was_down = getattr(self, "_ws_dropped", False)
                 self._ws_connected = item[2]
                 self._set_ws_pill(item[2], item[3])
+                if not item[2]:
+                    self._ws_dropped = True
+                    self._online_user_ids.clear()
+                    self._typing_active_sent = False
+                    self._cancel_typing_timers()
+                    self._render_inbox()
+                    self._refresh_conv_status_lbl()
+                elif was_down:
+                    self._ws_dropped = False
+                    self.load_inbox()
+                    self.load_notifications()
+                    if self._active_conv is not None:
+                        self.load_history()
             elif kind == "error":
                 self.status_var.set(item[2])
             elif kind == "callback":
@@ -739,7 +786,7 @@ class Module09View(ttk.Frame):
         def worker():
             entries: list[dict] = []
             try:
-                fr = request_json(base, "GET", "/api/m03/friends", tok)
+                fr = tcp_request(base, "M03", "FRIEND_LIST", token=tok, retries=2)
                 for row in fr.get("friends") or []:
                     peer = row.get("peer") if isinstance(row.get("peer"), dict) else {}
                     other_id = peer.get("MaNguoiDung")
@@ -756,13 +803,25 @@ class Module09View(ttk.Frame):
                                 "sub": peer.get("TenLop") or "Bạn bè",
                             }
                         )
-            except ApiError:
+            except TCPClientError:
                 pass
 
             try:
-                gr = request_json(base, "GET", "/api/m06/groups/search?limit=50&offset=0", tok)
+                gr = tcp_request(
+                    base,
+                    "M06",
+                    "GROUP_SEARCH",
+                    token=tok,
+                    payload={"only_mine": True, "limit": 100, "offset": 0},
+                    retries=2,
+                )
                 for g in gr.get("items") or []:
-                    if g.get("MyMembershipStatus") == "DaThamGia" or (my_id and g.get("MaTruongNhom") == my_id):
+                    is_member = (
+                        g.get("TrangThaiCuaToi") == "DaThamGia"
+                        or g.get("MyMembershipStatus") == "DaThamGia"
+                        or (my_id and g.get("MaTruongNhom") == my_id)
+                    )
+                    if is_member and g.get("TrangThai") != "DaDong":
                         gid = int(g["MaNhomHoc"])
                         entries.append(
                             {
@@ -772,7 +831,7 @@ class Module09View(ttk.Frame):
                                 "sub": g.get("TenMonHoc") or "Nhóm học tập",
                             }
                         )
-            except ApiError:
+            except TCPClientError:
                 pass
 
             self._events.put((req_seq, "callback", self._apply_inbox, {"items": entries}))
@@ -831,6 +890,7 @@ class Module09View(ttk.Frame):
 
             col = ctk.CTkFrame(r_in, fg_color="transparent")
             col.pack(side="left", fill="x", expand=True)
+            is_online = entry["kind"] == "user" and int(entry["id"]) in self._online_user_ids
             nm_lbl = ctk.CTkLabel(
                 col,
                 text=entry["name"],
@@ -839,11 +899,20 @@ class Module09View(ttk.Frame):
                 anchor="w",
             )
             nm_lbl.pack(fill="x")
+            if entry["kind"] == "group":
+                sub_txt = "Nhóm · " + entry["sub"]
+                sub_color = PALETTE["text_light"]
+            elif is_online:
+                sub_txt = f"● Đang trực tuyến · {entry['sub']}"
+                sub_color = PALETTE["success"]
+            else:
+                sub_txt = entry["sub"]
+                sub_color = PALETTE["text_light"]
             sub_lbl = ctk.CTkLabel(
                 col,
-                text=("Nhóm · " + entry["sub"]) if entry["kind"] == "group" else entry["sub"],
-                font=ui_font(10),
-                text_color=PALETTE["text_light"],
+                text=sub_txt,
+                font=ui_font(10, "bold" if is_online else "normal"),
+                text_color=sub_color,
                 anchor="w",
             )
             sub_lbl.pack(fill="x")
@@ -874,6 +943,9 @@ class Module09View(ttk.Frame):
 
     def open_conversation(self, target_type: str, target_id: int, label: str = "") -> None:
         kind = "group" if target_type == "group" else "user"
+        if self._typing_active_sent and self._active_conv != (kind, int(target_id)):
+            self._emit_typing(False)
+        self._cancel_typing_timers()
         self.tab_segment.set("Tin nhắn")
         self._switch_subtab("Tin nhắn")
         self.target_type_var.set("Nhóm học" if kind == "group" else "Người dùng")
@@ -883,8 +955,138 @@ class Module09View(ttk.Frame):
         display_name = label or (f"Nhóm học #{target_id}" if kind == "group" else f"Thành viên #{target_id}")
         self._active_conv_title = display_name
         self.conv_title_lbl.configure(text=display_name)
+        self.chat_text.configure(state="normal")
+        self.chat_text.delete("1.0", "end")
+        self.chat_text.insert("end", "Đang tải lịch sử tin nhắn...\n", "system_msg")
+        self.chat_text.configure(state="disabled")
+        self._has_system_placeholder = True
+        self._refresh_conv_status_lbl()
         self._render_inbox()
         self.load_history()
+
+    def _refresh_conv_status_lbl(self, typing_text: str | None = None) -> None:
+        try:
+            if not self.winfo_exists() or not hasattr(self, "conv_sub_lbl"):
+                return
+            if typing_text:
+                self.conv_sub_lbl.configure(
+                    text=typing_text,
+                    text_color=PALETTE["student_accent"],
+                    font=ui_font(11, "bold"),
+                )
+                return
+            if self._active_conv is None:
+                self.conv_sub_lbl.configure(text="", text_color=PALETTE["text_light"], font=ui_font(11))
+                return
+            kind, target_id = self._active_conv
+            if kind == "user":
+                if int(target_id) in self._online_user_ids:
+                    self.conv_sub_lbl.configure(
+                        text="● Đang trực tuyến",
+                        text_color=PALETTE["success"],
+                        font=ui_font(11, "bold"),
+                    )
+                else:
+                    self.conv_sub_lbl.configure(
+                        text="○ Ngoại tuyến",
+                        text_color=PALETTE["text_light"],
+                        font=ui_font(11),
+                    )
+            else:
+                self.conv_sub_lbl.configure(
+                    text="Hội thoại nhóm học tập",
+                    text_color=PALETTE["text_light"],
+                    font=ui_font(11),
+                )
+        except tk.TclError:
+            pass
+
+    def _emit_typing(self, is_typing: bool) -> None:
+        if not self._ws_connected or self._active_conv is None:
+            self._typing_active_sent = False
+            return
+        kind, target_id = self._active_conv
+        me = self._get_current_user() or {}
+        sender_name = str(me.get("HoTen") or "").strip()
+        payload: dict[str, object] = {
+            "group_id" if kind == "group" else "recipient_id": int(target_id),
+            "sender_name": sender_name,
+            "is_typing": bool(is_typing),
+        }
+        self._outgoing.put({"event": "typing", "payload": payload})
+        self._typing_active_sent = bool(is_typing)
+        if is_typing:
+            self._last_typing_sent = time.monotonic()
+
+    def _on_composer_key_release(self, event=None) -> None:
+        if event is not None and getattr(event, "keysym", "") in {
+            "Return",
+            "KP_Enter",
+            "Tab",
+            "Shift_L",
+            "Shift_R",
+            "Control_L",
+            "Control_R",
+            "Alt_L",
+            "Alt_R",
+            "Meta_L",
+            "Meta_R",
+            "Escape",
+        }:
+            return
+        if not self._ws_connected or self._active_conv is None:
+            return
+        text = self.message_var.get().strip()
+        if not text:
+            if self._typing_stop_after_id:
+                try:
+                    self.after_cancel(self._typing_stop_after_id)
+                except tk.TclError:
+                    pass
+                self._typing_stop_after_id = None
+            if self._typing_active_sent:
+                self._emit_typing(False)
+            return
+        now = time.monotonic()
+        if not self._typing_active_sent or (now - self._last_typing_sent) >= 2.0:
+            self._emit_typing(True)
+        if self._typing_stop_after_id:
+            try:
+                self.after_cancel(self._typing_stop_after_id)
+            except tk.TclError:
+                pass
+        if self.winfo_exists():
+            self._typing_stop_after_id = self.after(3000, self._stop_local_typing)
+
+    def _stop_local_typing(self) -> None:
+        self._typing_stop_after_id = None
+        if self._typing_active_sent:
+            self._emit_typing(False)
+
+    def _clear_remote_typing(self) -> None:
+        self._typing_clear_after_id = None
+        self._refresh_conv_status_lbl()
+
+    def _notify_toast(
+        self,
+        title: str,
+        message: str,
+        *,
+        target_type: str | None = None,
+        target_id: int | None = None,
+        target_label: str = "",
+    ) -> None:
+        if callable(self._on_realtime_toast):
+            try:
+                self._on_realtime_toast(
+                    title,
+                    message,
+                    target_type=target_type,
+                    target_id=target_id,
+                    target_label=target_label,
+                )
+            except Exception:
+                pass
 
     def _target_parameters(self) -> tuple[str, int] | None:
         raw_id = self.target_id_var.get().strip()
@@ -901,8 +1103,13 @@ class Module09View(ttk.Frame):
         key, value = target
         conv_key = ("group" if key == "group_id" else "user", value)
         self._active_conv = conv_key
-        path = query_path("/api/m09/chat/history", **{key: value}, limit=50)
-        self._request_async("GET", path, None, lambda r, ck=conv_key: self._show_history(r, ck))
+        self._request_async(
+            "M09",
+            "CHAT_HISTORY",
+            {key: value, "limit": 50},
+            lambda r, ck=conv_key: self._show_history(r, ck),
+            retries=2,
+        )
 
     def _show_history(self, response: dict, conv_key: tuple[str, int] | None = None) -> None:
         if conv_key is not None and self._active_conv is not None and conv_key != self._active_conv:
@@ -913,8 +1120,10 @@ class Module09View(ttk.Frame):
             return
         self.chat_text.configure(state="normal")
         self.chat_text.delete("1.0", "end")
+        self._has_system_placeholder = False
         if not items:
             self.chat_text.insert("end", "Chưa có tin nhắn nào. Hãy gửi lời chào đầu tiên.\n", "system_msg")
+            self._has_system_placeholder = True
         for message in items:
             if isinstance(message, dict):
                 self._append_message(message)
@@ -927,6 +1136,9 @@ class Module09View(ttk.Frame):
         return int(uid) if uid is not None else None
 
     def _append_message(self, message: dict) -> None:
+        if getattr(self, "_has_system_placeholder", False):
+            self.chat_text.delete("1.0", "end")
+            self._has_system_placeholder = False
         my_id = self._my_user_id()
         sender_id = message.get("MaNguoiGui")
         is_me = my_id is not None and sender_id is not None and int(sender_id) == my_id
@@ -957,29 +1169,42 @@ class Module09View(ttk.Frame):
         return None
 
     def send_message(self) -> None:
-        target = self._target_parameters()
-        if target is None:
-            return
+        if self._active_conv is not None:
+            kind, value = self._active_conv
+            key = "group_id" if kind == "group" else "recipient_id"
+        else:
+            target = self._target_parameters()
+            if target is None:
+                return
+            key, value = target
+            self._active_conv = ("group" if key == "group_id" else "user", value)
         content = self.message_var.get().strip()
         if not content:
             return
-        key, value = target
-        self._active_conv = ("group" if key == "group_id" else "user", value)
+        if self._typing_stop_after_id:
+            try:
+                self.after_cancel(self._typing_stop_after_id)
+            except tk.TclError:
+                pass
+            self._typing_stop_after_id = None
+        self._typing_active_sent = False
         payload = {key: value, "content": content}
         if self._ws_connected:
             self._outgoing.put({"event": "chat_message", "payload": payload})
             self.message_var.set("")
             return
 
+        sent_conv = self._active_conv
+
         def sent(response: dict) -> None:
             message = response.get("message")
-            if isinstance(message, dict):
+            if isinstance(message, dict) and (self._active_conv is None or self._active_conv == sent_conv):
                 self.chat_text.configure(state="normal")
                 self._append_message(message)
                 self.chat_text.configure(state="disabled")
             self.message_var.set("")
 
-        self._request_async("POST", "/api/m09/chat/send", payload, sent)
+        self._request_async("M09", "CHAT_SEND", payload, sent)
 
     def _handle_ws_event(self, event: object) -> None:
         if not isinstance(event, dict):
@@ -1000,38 +1225,137 @@ class Module09View(ttk.Frame):
                     self.chat_text.configure(state="disabled")
         elif event_type == "chat_message" and isinstance(payload, dict):
             conv_key = self._message_conversation_key(payload)
+            my_id = self._my_user_id()
+            sender_id = payload.get("MaNguoiGui")
+            is_from_me = my_id is not None and sender_id is not None and int(sender_id) == my_id
+            sender_nm = str(
+                payload.get("sender_name")
+                or (
+                    f"Nhóm #{conv_key[1]}"
+                    if (conv_key and conv_key[0] == "group")
+                    else (f"Thành viên #{conv_key[1]}" if conv_key else "Tin nhắn mới")
+                )
+            )
+            preview = str(payload.get("NoiDung") or "").strip()[:100]
             if conv_key is not None and conv_key == self._active_conv:
+                if self._typing_clear_after_id:
+                    try:
+                        self.after_cancel(self._typing_clear_after_id)
+                    except tk.TclError:
+                        pass
+                    self._typing_clear_after_id = None
+                self._refresh_conv_status_lbl()
                 self.chat_text.configure(state="normal")
                 self._append_message(payload)
                 self.chat_text.configure(state="disabled")
+                if not is_from_me and not self.winfo_ismapped():
+                    self._notify_toast(
+                        f"Tin nhắn mới từ {sender_nm}",
+                        preview or "Bạn có tin nhắn mới.",
+                        target_type=conv_key[0],
+                        target_id=conv_key[1],
+                        target_label=sender_nm,
+                    )
             elif conv_key is not None:
                 self._unread_by_conv[conv_key] = self._unread_by_conv.get(conv_key, 0) + 1
                 if all((e["kind"], e["id"]) != conv_key for e in self._inbox_entries):
-                    sender_nm = payload.get("sender_name") or (
-                        f"Nhóm #{conv_key[1]}" if conv_key[0] == "group" else f"Thành viên #{conv_key[1]}"
-                    )
                     self._inbox_entries.insert(0, {"kind": conv_key[0], "id": conv_key[1], "name": sender_nm, "sub": "Mới"})
                 self._render_inbox()
-                self.status_var.set(f"Tin nhắn mới từ {payload.get('sender_name', 'hội thoại khác')}")
+                self.status_var.set(f"Tin nhắn mới từ {sender_nm}")
+                if not is_from_me:
+                    self._notify_toast(
+                        f"Tin nhắn mới từ {sender_nm}",
+                        preview or "Bạn có tin nhắn mới.",
+                        target_type=conv_key[0],
+                        target_id=conv_key[1],
+                        target_label=sender_nm,
+                    )
+        elif event_type == "presence" and isinstance(payload, dict):
+            uid = payload.get("user_id")
+            if uid is not None:
+                try:
+                    uid_int = int(uid)
+                except (TypeError, ValueError):
+                    uid_int = None
+                if uid_int is not None:
+                    if payload.get("online"):
+                        self._online_user_ids.add(uid_int)
+                    else:
+                        self._online_user_ids.discard(uid_int)
+                    self._render_inbox()
+                    self._refresh_conv_status_lbl()
+        elif event_type == "typing" and isinstance(payload, dict):
+            if self._active_conv is not None:
+                gid = payload.get("group_id")
+                uid = payload.get("user_id")
+                conv_key = (
+                    ("group", int(gid))
+                    if gid is not None
+                    else (("user", int(uid)) if uid is not None else None)
+                )
+                if conv_key == self._active_conv:
+                    if self._typing_clear_after_id:
+                        try:
+                            self.after_cancel(self._typing_clear_after_id)
+                        except tk.TclError:
+                            pass
+                        self._typing_clear_after_id = None
+                    if payload.get("is_typing"):
+                        who = str(payload.get("sender_name") or "").strip()
+                        msg = (
+                            f"✎ {who} đang nhập..."
+                            if (who and conv_key[0] == "group")
+                            else "✎ Đang nhập tin nhắn..."
+                        )
+                        self._refresh_conv_status_lbl(typing_text=msg)
+                        if self.winfo_exists():
+                            self._typing_clear_after_id = self.after(4000, self._clear_remote_typing)
+                    else:
+                        self._refresh_conv_status_lbl()
         elif event_type in {"notification", "campus_post", "join_request"} and isinstance(payload, dict):
-            content = payload.get("NoiDung") or payload.get("content") or ""
+            content = str(payload.get("NoiDung") or payload.get("content") or payload.get("TieuDe") or "").strip()
             self.status_var.set(content if content else "Có thông báo mới.")
             self.load_notifications()
+            title_map = {
+                "campus_post": "Tin Campus mới",
+                "join_request": "Yêu cầu tham gia nhóm",
+                "notification": "Thông báo mới",
+            }
+            self._notify_toast(
+                title_map.get(event_type, "Thông báo mới"),
+                content[:110] if content else "Bạn có thông báo mới trên StudentLife.",
+            )
         elif event_type == "error" and isinstance(payload, dict):
             self.status_var.set(str(payload.get("detail", "Không thể gửi tin nhắn.")))
         elif event_type == "connected":
             self._ws_connected = True
             self._set_ws_pill(True, "Trực tuyến")
+            if isinstance(payload, dict) and isinstance(payload.get("online_user_ids"), list):
+                parsed: set[int] = set()
+                for raw_uid in payload["online_user_ids"]:
+                    try:
+                        parsed.add(int(raw_uid))
+                    except (TypeError, ValueError):
+                        pass
+                self._online_user_ids = parsed
+                self._render_inbox()
+                self._refresh_conv_status_lbl()
         elif event_type == "disconnected":
             self._ws_connected = False
+            self._online_user_ids.clear()
+            self._typing_active_sent = False
+            self._cancel_typing_timers()
             self._set_ws_pill(False, "Ngắt kết nối")
+            self._render_inbox()
+            self._refresh_conv_status_lbl()
 
     def load_notifications(self) -> None:
         self._request_async(
-            "GET",
-            query_path("/api/m09/notifications", limit=100, offset=0),
-            None,
+            "M09",
+            "NOTIF_LIST",
+            {"limit": 100, "offset": 0},
             self._show_notifications,
+            retries=2,
         )
 
     def _show_notifications(self, response: dict) -> None:
@@ -1075,9 +1399,9 @@ class Module09View(ttk.Frame):
             return
         notification_id = self.notifications_tree.item(selected[0], "values")[0]
         self._request_async(
-            "PUT",
-            f"/api/m09/notifications/{path_segment(notification_id)}/read",
-            {},
+            "M09",
+            "NOTIF_READ",
+            {"notification_id": int(notification_id)},
             lambda _response: self.load_notifications(),
         )
 
@@ -1095,8 +1419,8 @@ class Module09View(ttk.Frame):
         def worker():
             for nid in unread_ids:
                 try:
-                    request_json(base, "PUT", f"/api/m09/notifications/{nid}/read", tok, {})
-                except ApiError:
+                    tcp_request(base, "M09", "NOTIF_READ", token=tok, payload={"notification_id": int(nid)})
+                except TCPClientError:
                     pass
             self._events.put((req_seq, "callback", lambda _r: self.load_notifications(), {}))
 

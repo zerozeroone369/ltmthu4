@@ -109,6 +109,7 @@ def list_posts(
     limit: int = 50,
     offset: int = 0,
     viewer_id: int | None = None,
+    author_id: int | None = None,
     blocked_ids: set[int] | None = None,
     friend_ids: set[int] | None = None,
 ) -> list[dict]:
@@ -116,6 +117,9 @@ def list_posts(
     clauses: list[str] = ['b."TrangThai" = %s', 'u."TrangThai" = %s']
     params: list[object] = ["HienThi", "HoatDong"]
 
+    if author_id is not None:
+        clauses.append('b."MaNguoiDung" = %s')
+        params.append(author_id)
     if cong_dong_id is not None:
         clauses.append('b."MaCongDong" = %s')
         params.append(cong_dong_id)
@@ -454,9 +458,9 @@ def search_students(
     lop_id: int | None = None,
     limit: int = 30,
 ) -> list[dict]:
-    """Search active students excluding self with class label and KetBan relation info."""
-    clauses = ['u."TrangThai" = %s', 'u."MaNguoiDung" <> %s']
-    params: list[object] = ["HoatDong", viewer_id]
+    """Search active students excluding self and Admin accounts with class label and KetBan relation info."""
+    clauses = ['u."TrangThai" = %s', 'u."VaiTro" = %s', 'u."MaNguoiDung" <> %s']
+    params: list[object] = ["HoatDong", "SinhVien", viewer_id]
 
     if lop_id is not None:
         clauses.append('u."MaLop" = %s')

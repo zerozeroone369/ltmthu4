@@ -1,144 +1,91 @@
-"""FastAPI Controller cho M10: Quản trị Hệ thống & Kiểm duyệt (Admin) (Nguyễn Ngô Tú Anh)."""
+"""TCP Command Controller cho M10: Quản trị Hệ thống & Kiểm duyệt (Admin) (Nguyễn Ngô Tú Anh)."""
 from __future__ import annotations
 
-from typing import Annotated
+from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Query
-from pydantic import BaseModel, Field
-
+from src.Shared.errors import AppError
 from src.Shared.middlewares.auth_middleware import require_admin, verify_token
+from src.Shared.validation import opt_bool, opt_int, opt_str, req_int, req_str
 
 from ..Models import m10_model as model
 from ..Services import m10_service as service
 
-router = APIRouter(prefix="/api/m10", tags=["M10 - Nguyễn Ngô Tú Anh"])
-
-CurrentUser = Annotated[dict, Depends(verify_token)]
-AdminUser = Annotated[dict, Depends(require_admin)]
-
-
-class LockUserRequest(BaseModel):
-    trang_thai: str | None = None
-    locked: bool | None = None
-
-
-class RoleUpdateRequest(BaseModel):
-    vai_tro: str
+ACTIONS = [
+    "STATUS",
+    "REPORT_CREATE",
+    "ADMIN_USERS_LIST",
+    "ADMIN_USER_LOCK",
+    "ADMIN_USER_ROLE",
+    "ADMIN_REPORTS_LIST",
+    "ADMIN_REPORT_MODERATE",
+]
 
 
-class CreateReportRequest(BaseModel):
-    loai_noi_dung: str = Field(..., max_length=30)
-    id_noi_dung: int = Field(..., gt=0)
-    ly_do: str = Field(..., min_length=1, max_length=100)
-    chi_tiet: str | None = Field(default=None, max_length=1000)
+def handle_command(action: str, payload: dict[str, Any], token: str = "") -> tuple[int, dict[str, Any]]:
+    act = action.upper()
 
+    if act == "STATUS":
+        return 200, {"ok": True, **model.get_module_health(), "actions": ACTIONS}
 
-class ModerateReportRequest(BaseModel):
-    quyet_dinh: str
-    ghi_chu_xu_ly: str | None = Field(default=None, max_length=500)
+    if act == "REPORT_CREATE":
+        current_user = verify_token(token)
+        res = service.submit_report(
+            reporter_id=current_user["user_id"],
+            loai_noi_dung=req_str(payload, "loai_noi_dung", min_len=1, max_len=30),
+            id_noi_dung=req_int(payload, "id_noi_dung", min_val=1),
+            ly_do=req_str(payload, "ly_do", min_len=1, max_len=100),
+            chi_tiet=opt_str(payload, "chi_tiet", max_len=1000),
+        )
+        return 201, res
 
+    admin = require_admin(verify_token(token))
 
-@router.get("/status")
-def module_status():
-    return {
-        "ok": True,
-        **model.get_module_health(),
-        "endpoints": [
-            "POST /api/m10/reports",
-            "GET /api/m10/admin/users",
-            "PUT /api/m10/admin/users/{id}/lock",
-            "PUT /api/m10/admin/users/{id}/role",
-            "GET /api/m10/admin/reports",
-            "PUT /api/m10/admin/reports/{id}",
-        ],
-    }
+    if act == "ADMIN_USERS_LIST":
+        return 200, service.list_admin_users(
+            search=opt_str(payload, "search", default="") or "",
+            vai_tro=opt_str(payload, "vai_tro"),
+            trang_thai=opt_str(payload, "trang_thai"),
+            limit=opt_int(payload, "limit", default=50, min_val=1, max_val=200) or 50,
+            offset=opt_int(payload, "offset", default=0, min_val=0) or 0,
+        )
 
+    if act == "ADMIN_USER_LOCK":
+        user_id = req_int(payload, "user_id", min_val=1)
+        target_status = opt_str(payload, "trang_thai")
+        locked = opt_bool(payload, "locked")
+        if target_status is None and locked is not None:
+            target_status = "BiKhoa" if locked else "HoatDong"
+        if not target_status:
+            raise AppError(400, "Cần truyền 'trang_thai' hoặc 'locked'.")
+        return 200, service.set_user_lock_status(
+            admin_id=admin["user_id"],
+            target_user_id=user_id,
+            trang_thai=target_status,
+        )
 
-@router.post("/reports", status_code=201)
-def create_report(payload: CreateReportRequest, current_user: CurrentUser):
-    return service.submit_report(
-        reporter_id=current_user["user_id"],
-        loai_noi_dung=payload.loai_noi_dung,
-        id_noi_dung=payload.id_noi_dung,
-        ly_do=payload.ly_do,
-        chi_tiet=payload.chi_tiet,
-    )
+    if act == "ADMIN_USER_ROLE":
+        user_id = req_int(payload, "user_id", min_val=1)
+        return 200, service.change_user_role(
+            admin_id=admin["user_id"],
+            target_user_id=user_id,
+            vai_tro=req_str(payload, "vai_tro", min_len=1, max_len=30),
+        )
 
+    if act == "ADMIN_REPORTS_LIST":
+        return 200, service.list_admin_reports(
+            trang_thai=opt_str(payload, "trang_thai"),
+            loai_noi_dung=opt_str(payload, "loai_noi_dung"),
+            limit=opt_int(payload, "limit", default=50, min_val=1, max_val=200) or 50,
+            offset=opt_int(payload, "offset", default=0, min_val=0) or 0,
+        )
 
-@router.get("/admin/users")
-def admin_list_users(
-    _admin: AdminUser,
-    search: str = Query(default=""),
-    vai_tro: str | None = Query(default=None),
-    trang_thai: str | None = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-):
-    return service.list_admin_users(
-        search=search,
-        vai_tro=vai_tro,
-        trang_thai=trang_thai,
-        limit=limit,
-        offset=offset,
-    )
+    if act == "ADMIN_REPORT_MODERATE":
+        report_id = req_int(payload, "report_id", min_val=1)
+        return 200, service.moderate_report(
+            admin_id=admin["user_id"],
+            report_id=report_id,
+            quyet_dinh=req_str(payload, "quyet_dinh", min_len=1, max_len=30),
+            ghi_chu_xu_ly=opt_str(payload, "ghi_chu_xu_ly", max_len=500),
+        )
 
-
-@router.put("/admin/users/{user_id}/lock")
-def admin_lock_user(
-    user_id: int,
-    payload: LockUserRequest,
-    admin: AdminUser,
-):
-    target_status = payload.trang_thai
-    if target_status is None and payload.locked is not None:
-        target_status = "BiKhoa" if payload.locked else "HoatDong"
-    if not target_status:
-        raise HTTPException(status_code=400, detail="Cần truyền 'trang_thai' hoặc 'locked'.")
-    return service.set_user_lock_status(
-        admin_id=admin["user_id"],
-        target_user_id=user_id,
-        trang_thai=target_status,
-    )
-
-
-@router.put("/admin/users/{user_id}/role")
-def admin_change_role(
-    user_id: int,
-    payload: RoleUpdateRequest,
-    admin: AdminUser,
-):
-    return service.change_user_role(
-        admin_id=admin["user_id"],
-        target_user_id=user_id,
-        vai_tro=payload.vai_tro,
-    )
-
-
-@router.get("/admin/reports")
-def admin_list_reports(
-    _admin: AdminUser,
-    trang_thai: str | None = Query(default=None),
-    loai_noi_dung: str | None = Query(default=None),
-    limit: int = Query(default=50, ge=1, le=200),
-    offset: int = Query(default=0, ge=0),
-):
-    return service.list_admin_reports(
-        trang_thai=trang_thai,
-        loai_noi_dung=loai_noi_dung,
-        limit=limit,
-        offset=offset,
-    )
-
-
-@router.put("/admin/reports/{report_id}")
-async def admin_moderate_report(
-    report_id: int,
-    payload: ModerateReportRequest,
-    admin: AdminUser,
-):
-    return await service.moderate_report_async(
-        admin_id=admin["user_id"],
-        report_id=report_id,
-        quyet_dinh=payload.quyet_dinh,
-        ghi_chu_xu_ly=payload.ghi_chu_xu_ly,
-    )
+    raise AppError(404, f"Không tìm thấy lệnh M10.{act}.")

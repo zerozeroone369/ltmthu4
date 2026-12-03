@@ -12,15 +12,13 @@ import tkinter as tk
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from src.Modules.M05_HoiDap_QA__Huy.Controllers.m05_controller import router as m05_router
+from src.Modules.M05_HoiDap_QA__Huy.Controllers import m05_controller
 from src.Modules.M05_HoiDap_QA__Huy.Models import m05_model
 from src.Modules.M05_HoiDap_QA__Huy.Services import m05_service
 from src.Modules.M05_HoiDap_QA__Huy.Views.m05_view import Module05View
 from src.Modules.M04_TaiLieu_TepTin__Huy.Models import m04_model
-from src.Shared.middlewares.auth_middleware import verify_token
+from src.Shared.tcp_test_client import TCPTestClient
 
 
 class FakeM05Repo:
@@ -207,13 +205,11 @@ def current_user():
 
 
 @pytest.fixture
-def client(fake_repo, current_user):
-    app = FastAPI()
-    app.include_router(m05_router)
+def client(fake_repo, current_user, monkeypatch):
+    monkeypatch.setattr(m05_controller, "verify_token", lambda _tok="": current_user)
+    monkeypatch.setattr(m05_controller, "optional_user", lambda _tok="": current_user)
 
-    app.dependency_overrides[verify_token] = lambda: current_user
-
-    with TestClient(app) as test_client:
+    with TCPTestClient() as test_client:
         yield test_client
 
 
@@ -335,12 +331,6 @@ def test_search_questions_by_keyword_and_tag(client):
 
 def test_invalid_community_and_hidden_question_blocked(client, fake_repo, current_user):
     """Câu hỏi với cộng đồng không tồn tại bị từ chối 404; câu hỏi không DangMo bị chặn mọi thao tác."""
-    import inspect
-    from src.Modules.M05_HoiDap_QA__Huy.Controllers import m05_controller
-
-    assert inspect.iscoroutinefunction(m05_controller.post_answer)
-    assert inspect.iscoroutinefunction(m05_controller.mark_correct_answer)
-
     bad_q = client.post(
         "/api/m05/questions",
         json={
@@ -359,6 +349,14 @@ def test_invalid_community_and_hidden_question_blocked(client, fake_repo, curren
     assert client.put("/api/m05/answers/1/correct").status_code == 404
 
 
+def test_self_upvote_blocked(client, current_user):
+    """Tác giả câu trả lời không được tự upvote câu trả lời của chính mình (HTTP 400)."""
+    current_user["user_id"] = 2  # Answer #1 belongs to User 2
+    resp = client.post("/api/m05/answers/1/upvote")
+    assert resp.status_code == 400
+    assert "tự upvote" in resp.json()["detail"].lower()
+
+
 def test_m05_tkinter_view_smoke():
     """Smoke test giao diện Desktop Tkinter Module05View."""
     try:
@@ -366,7 +364,7 @@ def test_m05_tkinter_view_smoke():
     except tk.TclError as e:
         pytest.skip(f"No GUI display available: {e}")
     root.withdraw()
-    view = Module05View(root, server_url="http://127.0.0.1:8000")
+    view = Module05View(root, server_url="127.0.0.1:9000")
     assert view is not None
     root.update_idletasks()
     root.destroy()

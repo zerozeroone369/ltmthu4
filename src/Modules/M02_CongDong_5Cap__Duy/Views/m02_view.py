@@ -2,13 +2,12 @@
 from __future__ import annotations
 
 import tkinter as tk
-import urllib.parse
 from tkinter import messagebox, ttk
 
 import customtkinter as ctk
 
 from client_ui import PALETTE, UI_FONT, release_tk_variables, ui_font
-from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import http_json
+from src.Shared.tcp_view_client import tcp_command
 
 from .view_helpers import SessionAwareViewMixin
 
@@ -71,7 +70,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
     def __init__(
         self,
         parent,
-        server_url: str = "http://127.0.0.1:8000",
+        server_url: str = "127.0.0.1:9000",
         auth_token: str = "",
         get_token=None,
         get_server_url=None,
@@ -849,22 +848,52 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
     # TAB 1 LOGIC (BROWSE)
     # =========================================================================
     def refresh_browser(self) -> None:
-        for lvl in range(len(_LEVELS)):
-            self._level_items[lvl] = []
-            self.cascade_vars[lvl].set("")
-            self.cascade_combos[lvl]["values"] = []
-        self.chain_lbl.configure(text="Đang tải cây cộng đồng 5 cấp...")
-        self.browse_detail_lbl.configure(text="")
+        if not self._browse_by_id:
+            for lvl in range(len(_LEVELS)):
+                self._level_items[lvl] = []
+                self.cascade_vars[lvl].set("")
+                self.cascade_combos[lvl]["values"] = []
+            self.chain_lbl.configure(text="Đang tải cây cộng đồng 5 cấp...")
+            self.browse_detail_lbl.configure(text="")
         self._load_full_tree()
-        self._fetch_cascade_level(0, None)
+
+    def _populate_cascade_from_cache(self, level_idx: int, parent_id: int | None) -> None:
+        """Điền nhanh 5 cấp chọn lọc trực tiếp từ cây cộng đồng đã tải về (0 ms, không gọi lại mạng)."""
+        for downstream in range(level_idx, len(_LEVELS)):
+            self._level_items[downstream] = []
+            self.cascade_vars[downstream].set("")
+            self.cascade_combos[downstream]["values"] = []
+
+        items = [
+            it
+            for it in self._browse_by_id.values()
+            if (it.get("MaCongDongCha") is None if parent_id is None else it.get("MaCongDongCha") == parent_id)
+        ]
+        items.sort(key=lambda r: (r.get("TenCongDong") or "").lower())
+        self._level_items[level_idx] = items
+        labels = [
+            f"{it['TenCongDong']} ({it['KyHieu']})" if it.get("KyHieu") else it["TenCongDong"]
+            for it in items
+        ]
+        self.cascade_combos[level_idx]["values"] = labels
+        if items:
+            self.cascade_combos[level_idx].current(0)
+            cid = int(items[0]["MaCongDong"])
+            path = self._build_breadcrumb_from_map(cid, self._browse_by_id)
+            if path:
+                self.chain_lbl.configure(text=path)
+            if level_idx + 1 < len(_LEVELS):
+                self._populate_cascade_from_cache(level_idx + 1, cid)
+        else:
+            self.cascade_vars[level_idx].set("")
 
     def _load_full_tree(self) -> None:
-        url = f"{self._server_url()}/api/m02/communities/tree"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
             if status != 200:
-                self._set_status(data.get("detail", f"Không tải được cây cộng đồng (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Không tải được cây cộng đồng (mã {status})."), True)
                 return
             for iid in self.tree_view.get_children():
                 self.tree_view.delete(iid)
@@ -891,10 +920,13 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
                     insert_nodes(cid, node.get("children", []))
 
             insert_nodes("", data.get("tree", []))
-            self.chain_lbl.configure(text="Chọn một đơn vị trên cây hoặc bộ lọc 5 cấp để xem đường dẫn đầy đủ.")
+            if self._browse_by_id:
+                self._populate_cascade_from_cache(0, None)
+            else:
+                self.chain_lbl.configure(text="Chọn một đơn vị trên cây hoặc bộ lọc 5 cấp để xem đường dẫn đầy đủ.")
             self._set_status(f"Đã đồng bộ {len(data.get('items', []))} đơn vị cộng đồng đang hoạt động.", False)
 
-        self._run_async(lambda: http_json(url), on_done)
+        self._run_async(lambda: tcp_command(addr, "M02", "COMMUNITIES_TREE", retries=2), on_done)
 
     def browse_by_id_safe(self, node: dict) -> None:
         self._browse_by_id[int(node["MaCongDong"])] = node
@@ -916,11 +948,10 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             )
 
     def _fetch_cascade_level(self, level_idx: int, parent_id: int | None) -> None:
-        url = (
-            f"{self._server_url()}/api/m02/communities/roots"
-            if parent_id is None
-            else f"{self._server_url()}/api/m02/communities/{parent_id}/children"
-        )
+        if self._browse_by_id:
+            self._populate_cascade_from_cache(level_idx, parent_id)
+            return
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -940,7 +971,13 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             else:
                 self.cascade_vars[level_idx].set("")
 
-        self._run_async(lambda: http_json(url), on_done)
+        if parent_id is None:
+            self._run_async(lambda: tcp_command(addr, "M02", "COMMUNITIES_ROOTS", retries=2), on_done)
+        else:
+            self._run_async(
+                lambda: tcp_command(addr, "M02", "COMMUNITIES_CHILDREN", {"parent_id": parent_id}, retries=2),
+                on_done,
+            )
 
     def _on_cascade_select(self, level_idx: int) -> None:
         for downstream in range(level_idx + 1, len(_LEVELS)):
@@ -953,12 +990,19 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             return
         selected = self._level_items[level_idx][idx]
         cid = int(selected["MaCongDong"])
+        if self._browse_by_id:
+            path = self._build_breadcrumb_from_map(cid, self._browse_by_id)
+            if path:
+                self.chain_lbl.configure(text=path)
+            if level_idx + 1 < len(_LEVELS):
+                self._populate_cascade_from_cache(level_idx + 1, cid)
+            return
         self._load_chain_preview(cid)
         if level_idx + 1 < len(_LEVELS):
             self._fetch_cascade_level(level_idx + 1, cid)
 
     def _load_chain_preview(self, community_id: int) -> None:
-        url = f"{self._server_url()}/api/m02/communities/chain/{community_id}"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -969,7 +1013,10 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
                 pretty = "  ›  ".join(it.get("TenCongDong", "") for it in chain)
                 self.chain_lbl.configure(text=pretty)
 
-        self._run_async(lambda: http_json(url), on_done)
+        self._run_async(
+            lambda: tcp_command(addr, "M02", "COMMUNITIES_CHAIN", {"lop_id": community_id}, retries=2),
+            on_done,
+        )
 
     # =========================================================================
     # TAB 2 LOGIC (ADMIN TREE + INSPECTOR + CRUD + HARD DELETE)
@@ -979,12 +1026,12 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         if not tok:
             self._set_status("Cần đăng nhập tài khoản Quản trị viên để quản lý đơn vị.", True)
             return
-        url = f"{self._server_url()}/api/m02/admin/communities"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
             if status != 200:
-                self._set_status(data.get("detail", f"Không tải được danh sách Admin (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Không tải được danh sách Admin (mã {status})."), True)
                 return
             items = data.get("items", [])
             self._admin_all_cache = list(items)
@@ -993,7 +1040,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             self._refresh_parent_choices(preserve_parent_id=self._editing_parent_id)
             self._set_status(f"Đã tải {len(items)} đơn vị cộng đồng.", False)
 
-        self._run_async(lambda: http_json(url, "GET", token=tok), on_done)
+        self._run_async(lambda: tcp_command(addr, "M02", "ADMIN_LIST", token=tok, retries=2), on_done)
 
     def _apply_admin_filter_render(self) -> None:
         for iid in self.admin_tree.get_children():
@@ -1358,7 +1405,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
             "ky_hieu": self.e_code.get().strip() or None,
             "nam_bat_dau": year_val,
         }
-        url = f"{self._server_url()}/api/m02/admin/communities"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -1371,11 +1418,11 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
                 self.load_admin_list()
                 self.refresh_browser()
             else:
-                msg = data.get("detail", f"Tạo đơn vị thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Tạo đơn vị thất bại (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể tạo đơn vị", msg)
 
-        self._run_async(lambda: http_json(url, "POST", payload, token=tok), on_done)
+        self._run_async(lambda: tcp_command(addr, "M02", "ADMIN_CREATE", payload, token=tok), on_done)
 
     def update_community(self) -> None:
         tok = self._token()
@@ -1394,6 +1441,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
 
         cap_code = self._current_form_level_code()
         payload: dict[str, object] = {
+            "community_id": cid,
             "ten_cong_dong": self.e_name.get().strip(),
             "ky_hieu": self.e_code.get().strip(),
             "nam_bat_dau": year_val,
@@ -1402,7 +1450,7 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         if cap_code != "Truong":
             payload["ma_cong_dong_cha"] = self._selected_parent_id()
 
-        url = f"{self._server_url()}/api/m02/admin/communities/{cid}"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -1411,11 +1459,11 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
                 self.load_admin_list()
                 self.refresh_browser()
             else:
-                msg = data.get("detail", f"Cập nhật thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Cập nhật thất bại (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể cập nhật", msg)
 
-        self._run_async(lambda: http_json(url, "PUT", payload, token=tok), on_done)
+        self._run_async(lambda: tcp_command(addr, "M02", "ADMIN_UPDATE", payload, token=tok), on_done)
 
     def _toggle_selected_status(self) -> None:
         if self._selected_admin_id is None:
@@ -1444,8 +1492,10 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         ):
             return
 
-        qs = "?cascade=true" if cascade else ""
-        url = f"{self._server_url()}/api/m02/admin/communities/{cid}{qs}"
+        addr = self._server_url()
+        payload: dict[str, object] = {"community_id": cid}
+        if cascade:
+            payload["cascade"] = True
 
         def on_done(res):
             status, data = res
@@ -1454,14 +1504,14 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
                 self.load_admin_list()
                 self.refresh_browser()
             else:
-                msg = data.get("detail", f"Tạm ngưng thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Tạm ngưng thất bại (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể tạm ngưng", msg)
 
-        self._run_async(lambda: http_json(url, "DELETE", token=tok), on_done)
+        self._run_async(lambda: tcp_command(addr, "M02", "ADMIN_DELETE", payload, token=tok), on_done)
 
     def hard_delete_selected(self) -> None:
-        """Permanently delete a selected unit via DELETE /api/m02/admin/communities/{id}?hard=true."""
+        """Xóa vĩnh viễn một đơn vị cộng đồng qua lệnh TCP M02.ADMIN_DELETE (hard=True)."""
         tok = self._token()
         if not tok or self._selected_admin_id is None:
             self._set_status("Chọn một đơn vị trong cây trước khi xóa.", True)
@@ -1478,26 +1528,29 @@ class Module02View(SessionAwareViewMixin, ttk.Frame):
         ):
             return
 
-        url = f"{self._server_url()}/api/m02/admin/communities/{cid}?hard=true"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
             if status == 200:
                 if not data.get("deleted"):
                     msg = (
-                        "Server Cloud hiện chưa cập nhật API xóa vĩnh viễn (?hard=true), "
-                        "đơn vị mới chỉ được tạm ngưng. Hãy đẩy code mới lên GitHub/Render để bật xóa hẳn."
+                        "Máy chủ TCP hiện chưa hỗ trợ xóa vĩnh viễn (hard=True), "
+                        "đơn vị mới chỉ được tạm ngưng."
                     )
                     self._set_status(msg, True)
-                    messagebox.showinfo("Cần cập nhật Server", msg)
+                    messagebox.showinfo("Thông báo máy chủ", msg)
                 else:
                     self._set_status(data.get("message", f"Đã xóa vĩnh viễn '{name}'."), False)
                     self._start_create_mode("Truong", None)
                 self.load_admin_list()
                 self.refresh_browser()
             else:
-                msg = data.get("detail", f"Xóa đơn vị thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Xóa đơn vị thất bại (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể xóa đơn vị", msg)
 
-        self._run_async(lambda: http_json(url, "DELETE", token=tok), on_done)
+        self._run_async(
+            lambda: tcp_command(addr, "M02", "ADMIN_DELETE", {"community_id": cid, "hard": True}, token=tok),
+            on_done,
+        )

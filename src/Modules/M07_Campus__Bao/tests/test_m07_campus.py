@@ -2,28 +2,19 @@
 from __future__ import annotations
 
 import gc
-import json
-import socket
 import tempfile
-import threading
-import time
 import tkinter as tk
 import unittest
-import urllib.error
-import urllib.request
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from unittest.mock import patch
 
-import uvicorn
-from fastapi import FastAPI
-
-from src.Modules.M07_Campus__Bao.Controllers.m07_controller import router
 from src.Modules.M07_Campus__Bao.Models import m07_model, m07_permissions
 from src.Modules.M07_Campus__Bao.Models.m07_model import CampusDomainError
 from src.Modules.M07_Campus__Bao.Views.m07_view import Module07View
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
 from src.Shared.middlewares import auth_middleware
+from src.Shared.tcp_test_client import TCPTestClient
 
 
 class FakeM07Repo:
@@ -255,27 +246,13 @@ class FakeM07Repo:
 class TestM07Campus(unittest.TestCase):
     @classmethod
     def setUpClass(cls) -> None:
-        cls.app = FastAPI()
-        cls.app.include_router(router)
-        with socket.socket() as s:
-            s.bind(("127.0.0.1", 0))
-            cls.port = s.getsockname()[1]
-
-        config = uvicorn.Config(cls.app, host="127.0.0.1", port=cls.port, log_level="error")
-        cls.server = uvicorn.Server(config)
-        cls.thread = threading.Thread(target=cls.server.run, daemon=True)
-        cls.thread.start()
-        deadline = time.time() + 5
-        while not cls.server.started and time.time() < deadline:
-            time.sleep(0.05)
-        if not cls.server.started:
-            raise RuntimeError("Uvicorn test server failed to start within 5s")
-        cls.base_url = f"http://127.0.0.1:{cls.port}"
+        cls.tcp = TCPTestClient().start()
+        cls.port = cls.tcp.port
+        cls.base_url = cls.tcp.addr
 
     @classmethod
     def tearDownClass(cls) -> None:
-        cls.server.should_exit = True
-        cls.thread.join(timeout=3)
+        cls.tcp.stop()
 
     def setUp(self) -> None:
         self.repo = FakeM07Repo()
@@ -310,20 +287,9 @@ class TestM07Campus(unittest.TestCase):
         return dict(u) if u else None
 
     def _req(self, path: str, method: str = "GET", body: dict | None = None, token: str = "") -> tuple[int, dict]:
-        headers = {"Accept": "application/json"}
-        data = None
-        if body is not None:
-            headers["Content-Type"] = "application/json; charset=utf-8"
-            data = json.dumps(body).encode("utf-8")
-        if token:
-            headers["Authorization"] = f"Bearer {token}"
-        req = urllib.request.Request(f"{self.base_url}{path}", data=data, headers=headers, method=method)
-        try:
-            with urllib.request.urlopen(req, timeout=5) as resp:
-                return resp.status, json.loads(resp.read().decode("utf-8"))
-        except urllib.error.HTTPError as err:
-            with err:
-                return err.code, json.loads(err.read().decode("utf-8"))
+        headers = {"Authorization": f"Bearer {token}"} if token else None
+        resp = self.tcp._call(method, path, headers=headers, json_body=body)
+        return resp.status_code, resp.json()
 
     def test_student_campus_filtering_and_pagination(self) -> None:
         st, body = self._req("/api/m07/campus?limit=1&offset=0")

@@ -2,20 +2,19 @@
 from __future__ import annotations
 
 import tkinter as tk
-import urllib.parse
 from tkinter import messagebox, ttk
 
 from client_ui import ReportViolationDialog
+from src.Shared.tcp_view_client import tcp_command
 from .view_helpers import (
     GROUP_STATUS_LABELS,
     MEMBERSHIP_LABELS,
     ROLE_LABELS,
     QuickAuthBar,
     code_from_label,
-    format_api_error,
     format_community_label,
     format_short_dt,
-    http_json,
+    format_tcp_error,
     label_from_code,
     resolve_auth_token,
     resolve_server_url,
@@ -32,7 +31,7 @@ class Module06View(ttk.Frame):
     def __init__(
         self,
         parent,
-        server_url: str = "http://127.0.0.1:8000",
+        server_url: str = "127.0.0.1:9000",
         auth_token: str = "",
         get_token=None,
         get_server_url=None,
@@ -40,7 +39,7 @@ class Module06View(ttk.Frame):
         on_open_chat=None,
     ):
         super().__init__(parent, padding=10)
-        self.server_url = server_url or "http://127.0.0.1:8000"
+        self.server_url = server_url or "127.0.0.1:9000"
         self.auth_token = auth_token
         self._get_token_cb = get_token
         self._get_server_url_cb = get_server_url
@@ -94,6 +93,10 @@ class Module06View(ttk.Frame):
                 self.members_tree.delete(iid)
             self.detail_lbl.config(text="Chọn một nhóm bên trái để xem chi tiết.")
             self.join_msg_var.set("")
+            self.join_btn.configure(state="disabled")
+            self.leave_btn.configure(state="disabled")
+            if getattr(self, "chat_group_btn", None) is not None:
+                self.chat_group_btn.configure(state="disabled")
             self._clear_leader_panel()
             self.show_section("list")
             self._set_status("Đã đăng xuất.", False)
@@ -322,12 +325,14 @@ class Module06View(ttk.Frame):
 
         btn_row = ttk.Frame(join_box)
         btn_row.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(6, 0))
-        self.join_btn = ttk.Button(btn_row, text="Xin tham gia", command=self.join_selected_group)
+        self.join_btn = ttk.Button(btn_row, text="Xin tham gia", command=self.join_selected_group, state="disabled")
         self.join_btn.pack(side="left")
-        self.leave_btn = ttk.Button(btn_row, text="Rời nhóm", command=self.leave_group_as_member)
+        self.leave_btn = ttk.Button(btn_row, text="Rời nhóm", command=self.leave_group_as_member, state="disabled")
         self.leave_btn.pack(side="left", padx=6)
         if callable(self._on_open_chat):
-            self.chat_group_btn = ttk.Button(btn_row, text="Chat nhóm", command=self._open_selected_group_chat)
+            self.chat_group_btn = ttk.Button(
+                btn_row, text="Chat nhóm", command=self._open_selected_group_chat, state="disabled"
+            )
             self.chat_group_btn.pack(side="left", padx=(0, 6))
         ttk.Button(btn_row, text="Báo cáo", command=self._report_selected_group).pack(side="right")
 
@@ -445,14 +450,18 @@ class Module06View(ttk.Frame):
         ttk.Spinbox(cap_box, from_=2, to=200, textvariable=self.edit_cap_var, width=8).pack(side="left", padx=8)
         ttk.Button(cap_box, text="Cập nhật", command=self.update_capacity).pack(side="left")
 
-        tr_box = ttk.LabelFrame(ctrl_pane, text="Bàn giao trưởng nhóm & Rời nhóm", padding=10)
+        tr_box = ttk.LabelFrame(ctrl_pane, text="Quản lý thành viên, Bàn giao & Giải tán nhóm", padding=10)
         tr_box.pack(fill="x")
-        ttk.Label(tr_box, text="Người kế nhiệm:").grid(row=0, column=0, sticky="w")
+        ttk.Label(tr_box, text="Thành viên khác:").grid(row=0, column=0, sticky="w")
         self.successor_var = tk.StringVar()
         self.successor_cb = ttk.Combobox(tr_box, textvariable=self.successor_var, state="readonly", width=26)
         self.successor_cb.grid(row=0, column=1, sticky="ew", padx=(8, 0))
-        ttk.Button(tr_box, text="Bàn giao & Rời nhóm", command=self.transfer_and_leave).grid(
-            row=1, column=0, columnspan=2, sticky="w", pady=(10, 0)
+        tr_btns = ttk.Frame(tr_box)
+        tr_btns.grid(row=1, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        ttk.Button(tr_btns, text="Bàn giao & Rời nhóm", command=self.transfer_and_leave).pack(side="left")
+        ttk.Button(tr_btns, text="Xóa thành viên", command=self.remove_selected_member).pack(side="left", padx=(8, 0))
+        ttk.Button(tr_box, text="Giải tán / Đóng nhóm", command=self.disband_current_group).grid(
+            row=2, column=0, columnspan=2, sticky="w", pady=(8, 0)
         )
         tr_box.columnconfigure(1, weight=1)
 
@@ -540,12 +549,11 @@ class Module06View(ttk.Frame):
 
     def load_meta(self) -> None:
         base = self._server_url()
-        url = f"{base}/api/m06/meta"
 
         def on_done(res):
             status, data = res
             if status != 200:
-                self._set_status(format_api_error(status, data, base, "Không tải được danh mục nhóm học"), True)
+                self._set_status(format_tcp_error(status, data, base, "Không tải được danh mục nhóm học"), True)
                 return
             self._subjects = data.get("subjects", [])
             self._communities = data.get("communities", [])
@@ -557,7 +565,7 @@ class Module06View(ttk.Frame):
             self.filter_comm_cb["values"] = ["Tất cả", *comm_labels]
             self._populate_create_combos()
 
-        run_async_tk(self, lambda: http_json(url, "GET"), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M06", "META", retries=2), on_done)
 
     def _selected_id_from_combo(self, combo: ttk.Combobox, items: list[dict], key: str, has_all: bool = False) -> int | None:
         idx = combo.current()
@@ -652,7 +660,6 @@ class Module06View(ttk.Frame):
             return
 
         base = self._server_url()
-        url = f"{base}/api/m06/groups/search?only_mine=true&limit=100&offset=0"
 
         def on_done(res):
             status, data = res
@@ -667,7 +674,18 @@ class Module06View(ttk.Frame):
             if self._apply_leader_groups_list(data.get("items", [])) and self._selected_leader_group_id is not None:
                 self._load_leader_group_detail(self._selected_leader_group_id)
 
-        run_async_tk(self, lambda: http_json(url, "GET", token=tok), on_done)
+        run_async_tk(
+            self,
+            lambda: tcp_command(
+                base,
+                "M06",
+                "GROUP_SEARCH",
+                {"only_mine": True, "limit": 100, "offset": 0},
+                token=tok,
+                retries=2,
+            ),
+            on_done,
+        )
 
     def _on_pick_leader_group(self, _event=None) -> None:
         idx = self.leader_group_cb.current()
@@ -697,21 +715,19 @@ class Module06View(ttk.Frame):
         if status_code:
             params["trang_thai"] = status_code
         if self.only_mine_var.get():
-            params["only_mine"] = "true"
+            params["only_mine"] = True
 
         tok = self._token()
         if self.only_mine_var.get() and not tok:
             self._set_status("Vui lòng đăng nhập để lọc 'Chỉ nhóm của tôi'.", True)
             return
 
-        qs = urllib.parse.urlencode(params)
         base = self._server_url()
-        url = f"{base}/api/m06/groups/search?{qs}"
 
         def on_done(res):
             status, data = res
             if status != 200:
-                self._set_status(format_api_error(status, data, base, "Lỗi tìm nhóm"), True)
+                self._set_status(format_tcp_error(status, data, base, "Lỗi tìm nhóm"), True)
                 return
             for iid in self.groups_tree.get_children():
                 self.groups_tree.delete(iid)
@@ -737,7 +753,7 @@ class Module06View(ttk.Frame):
             self._sync_leader_group_selector()
             self._set_status(f"Đã tải {len(data.get('items', []))} / {data.get('total', 0)} nhóm học.", False)
 
-        run_async_tk(self, lambda: http_json(url, "GET", token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M06", "GROUP_SEARCH", params, token=tok, retries=2), on_done)
 
     def _on_select_group(self, _event=None) -> None:
         sel = self.groups_tree.selection()
@@ -780,7 +796,7 @@ class Module06View(ttk.Frame):
 
     def _load_leader_group_detail(self, group_id: int) -> None:
         tok = self._token()
-        url = f"{self._server_url()}/api/m06/groups/{group_id}"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -792,12 +808,16 @@ class Module06View(ttk.Frame):
                 self._leader_groups_by_id[group_id] = g
                 self._populate_leader_panel(data)
 
-        run_async_tk(self, lambda: http_json(url, "GET", token=tok), on_done)
+        run_async_tk(
+            self,
+            lambda: tcp_command(addr, "M06", "GROUP_DETAIL", {"group_id": group_id}, token=tok, retries=2),
+            on_done,
+        )
 
     def load_group_detail(self, group_id: int) -> None:
         self._selected_group_id = group_id
         tok = self._token()
-        url = f"{self._server_url()}/api/m06/groups/{group_id}"
+        addr = self._server_url()
 
         def on_done(res):
             if self._selected_group_id != group_id:
@@ -821,13 +841,14 @@ class Module06View(ttk.Frame):
                 f"Mục tiêu: {g.get('MucTieu') or 'Chưa cập nhật'}\n"
                 f"Trạng thái của bạn: {my_state} (Vai trò: {my_role})"
             )
+            self._selected_group_detail = g
             self.detail_lbl.config(text=summary)
-            can_join = raw_state not in {"DaThamGia", "ChoDuyet"} and g.get("TrangThai") == "DangMo"
+            can_join = raw_state not in {"DaThamGia", "ChoDuyet"} and g.get("TrangThai") == "DangTuyen"
             can_leave = raw_state == "DaThamGia"
             self.join_btn.configure(state="normal" if can_join else "disabled")
             self.leave_btn.configure(state="normal" if can_leave else "disabled")
             if hasattr(self, "chat_group_btn"):
-                self.chat_group_btn.configure(state="normal" if can_leave else "disabled")
+                self.chat_group_btn.configure(state="normal" if (can_leave and g.get("TrangThai") != "DaDong") else "disabled")
 
             for iid in self.members_tree.get_children():
                 self.members_tree.delete(iid)
@@ -852,7 +873,11 @@ class Module06View(ttk.Frame):
                 self._sync_leader_group_selector()
                 self._populate_leader_panel(data)
 
-        run_async_tk(self, lambda: http_json(url, "GET", token=tok), on_done)
+        run_async_tk(
+            self,
+            lambda: tcp_command(addr, "M06", "GROUP_DETAIL", {"group_id": group_id}, token=tok, retries=2),
+            on_done,
+        )
 
     def _open_selected_group_chat(self) -> None:
         if not self._selected_group_id:
@@ -960,7 +985,7 @@ class Module06View(ttk.Frame):
             "muc_tieu": self.new_goal_var.get().strip(),
             "so_thanh_vien_toi_da": max_members,
         }
-        url = f"{self._server_url()}/api/m06/groups"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -975,11 +1000,11 @@ class Module06View(ttk.Frame):
                 if data.get("group"):
                     self.load_group_detail(int(data["group"]["MaNhomHoc"]))
             else:
-                msg = data.get("detail", f"Tạo nhóm thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Tạo nhóm thất bại (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể tạo nhóm", msg)
 
-        run_async_tk(self, lambda: http_json(url, "POST", payload, token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(addr, "M06", "GROUP_CREATE", payload, token=tok), on_done)
 
     def join_selected_group(self) -> None:
         if not self._selected_group_id:
@@ -990,8 +1015,8 @@ class Module06View(ttk.Frame):
             self._set_status("Bạn cần đăng nhập để xin tham gia nhóm.", True)
             return
         gid = self._selected_group_id
-        url = f"{self._server_url()}/api/m06/groups/{gid}/join"
-        payload = {"loi_nhan": self.join_msg_var.get().strip() or None}
+        addr = self._server_url()
+        payload = {"group_id": gid, "loi_nhan": self.join_msg_var.get().strip() or None}
 
         def on_done(res):
             status, data = res
@@ -1001,11 +1026,11 @@ class Module06View(ttk.Frame):
                 self.load_group_detail(gid)
                 self.search_groups()
             else:
-                msg = data.get("detail", f"Gửi đơn thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Gửi đơn thất bại (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showwarning("Thông báo", msg)
 
-        run_async_tk(self, lambda: http_json(url, "POST", payload, token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(addr, "M06", "GROUP_JOIN", payload, token=tok), on_done)
 
     def review_selected_request(self, decision: str) -> None:
         gid = self._selected_leader_group_id
@@ -1021,7 +1046,7 @@ class Module06View(ttk.Frame):
             self._set_status("Bạn cần đăng nhập bằng tài khoản Trưởng nhóm.", True)
             return
         uid = int(sel[0])
-        url = f"{self._server_url()}/api/m06/groups/{gid}/requests/{uid}"
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -1032,11 +1057,21 @@ class Module06View(ttk.Frame):
                 if self._selected_group_id == gid:
                     self.load_group_detail(gid)
             else:
-                msg = data.get("detail", f"Không thể duyệt đơn (HTTP {status}).")
+                msg = data.get("detail", f"Không thể duyệt đơn (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showerror("Từ chối thao tác", msg)
 
-        run_async_tk(self, lambda: http_json(url, "PUT", {"trang_thai": decision}, token=tok), on_done)
+        run_async_tk(
+            self,
+            lambda: tcp_command(
+                addr,
+                "M06",
+                "GROUP_REVIEW_REQUEST",
+                {"group_id": gid, "uid": uid, "trang_thai": decision},
+                token=tok,
+            ),
+            on_done,
+        )
 
     def update_capacity(self) -> None:
         gid = self._selected_leader_group_id
@@ -1050,8 +1085,8 @@ class Module06View(ttk.Frame):
         new_cap = self._parse_spinbox_int(self.edit_cap_var, "Sức chứa tối đa")
         if new_cap is None:
             return
-        url = f"{self._server_url()}/api/m06/groups/{gid}/capacity"
-        payload = {"so_thanh_vien_toi_da": new_cap}
+        addr = self._server_url()
+        payload = {"group_id": gid, "so_thanh_vien_toi_da": new_cap}
 
         def on_done(res):
             status, data = res
@@ -1062,11 +1097,11 @@ class Module06View(ttk.Frame):
                 if self._selected_group_id == gid:
                     self.load_group_detail(gid)
             else:
-                msg = data.get("detail", f"Cập nhật thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Cập nhật thất bại (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể cập nhật", msg)
 
-        run_async_tk(self, lambda: http_json(url, "PUT", payload, token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(addr, "M06", "GROUP_UPDATE_CAPACITY", payload, token=tok), on_done)
 
     def leave_group_as_member(self) -> None:
         if not self._selected_group_id:
@@ -1077,9 +1112,25 @@ class Module06View(ttk.Frame):
             self._set_status("Bạn cần đăng nhập để rời nhóm.", True)
             return
         gid = self._selected_group_id
-        if not messagebox.askyesno("Xác nhận", "Bạn có chắc muốn rời khỏi nhóm học này?"):
+        detail = getattr(self, "_selected_group_detail", None) or {}
+        is_leader = detail.get("VaiTroCuaToi") == "TruongNhom"
+        cur_count = int(detail.get("SoThanhVienHienTai") or 1)
+        if is_leader and cur_count > 1:
+            if messagebox.askyesno(
+                "Cần bàn giao Trưởng nhóm",
+                "Bạn đang là Trưởng nhóm và nhóm còn thành viên khác.\n"
+                "Bạn có muốn chuyển sang mục 'Quản lý nhóm' để chọn người kế nhiệm hoặc giải tán nhóm không?",
+            ):
+                self.show_section("leader")
             return
-        url = f"{self._server_url()}/api/m06/groups/{gid}/transfer-leave"
+        confirm_msg = (
+            "Bạn là thành viên duy nhất còn lại. Rời nhóm sẽ ĐÓNG NHÓM VĨNH VIỄN và từ chối mọi đơn chờ. Tiếp tục?"
+            if is_leader and cur_count <= 1
+            else "Bạn có chắc muốn rời khỏi nhóm học này?"
+        )
+        if not messagebox.askyesno("Xác nhận rời nhóm", confirm_msg):
+            return
+        addr = self._server_url()
 
         def on_done(res):
             status, data = res
@@ -1089,11 +1140,82 @@ class Module06View(ttk.Frame):
                 self.load_leader_groups()
                 self.search_groups()
             else:
-                msg = data.get("detail", f"Không thể rời nhóm (HTTP {status}).")
+                msg = data.get("detail", f"Không thể rời nhóm (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showwarning("Lưu ý", msg)
 
-        run_async_tk(self, lambda: http_json(url, "POST", {}, token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(addr, "M06", "GROUP_TRANSFER_LEAVE", {"group_id": gid}, token=tok), on_done)
+
+    def remove_selected_member(self) -> None:
+        gid = self._selected_leader_group_id
+        tok = self._token()
+        if not gid or not tok:
+            self._set_status("Chọn nhóm bạn làm Trưởng nhóm trước.", True)
+            return
+        idx = self.successor_cb.current()
+        if not (0 <= idx < len(self._successor_items)):
+            self._set_status("Chọn một thành viên trong danh sách để mời ra khỏi nhóm.", True)
+            return
+        target = self._successor_items[idx]
+        uid = int(target["MaNguoiDung"])
+        if not messagebox.askyesno(
+            "Xác nhận xóa thành viên",
+            f"Bạn có chắc muốn mời '{target.get('HoTen', uid)}' ra khỏi nhóm học này?",
+        ):
+            return
+        addr = self._server_url()
+
+        def on_done(res):
+            status, data = res
+            if status == 200:
+                self._set_status(data.get("message", "Đã xóa thành viên khỏi nhóm."), False)
+                self._reload_current_leader_group()
+                self.search_groups()
+                if self._selected_group_id == gid:
+                    self.load_group_detail(gid)
+            else:
+                msg = data.get("detail", f"Không thể xóa thành viên (mã {status}).")
+                self._set_status(msg, True)
+                messagebox.showerror("Không thể thực hiện", msg)
+
+        run_async_tk(
+            self,
+            lambda: tcp_command(addr, "M06", "GROUP_REMOVE_MEMBER", {"group_id": gid, "member_id": uid}, token=tok),
+            on_done,
+        )
+
+    def disband_current_group(self) -> None:
+        gid = self._selected_leader_group_id
+        tok = self._token()
+        if not gid or not tok:
+            self._set_status("Bạn chưa có nhóm nào đang làm Trưởng nhóm.", True)
+            return
+        if not messagebox.askyesno(
+            "Xác nhận giải tán nhóm",
+            f"Bạn có chắc muốn GIẢI TÁN và ĐÓNG VĨNH VIỄN nhóm học #{gid}?\nTất cả thành viên sẽ được thông báo và nhóm không thể mở lại.",
+        ):
+            return
+        addr = self._server_url()
+
+        def on_done(res):
+            status, data = res
+            if status == 200:
+                self._set_status(data.get("message", "Đã giải tán nhóm học."), False)
+                self._leader_groups_by_id.pop(gid, None)
+                if gid in self._leader_group_ids:
+                    self._leader_group_ids.remove(gid)
+                if self._selected_leader_group_id == gid:
+                    self._selected_leader_group_id = None
+                self.load_leader_groups()
+                self.search_groups()
+                if self._selected_group_id == gid:
+                    self.load_group_detail(gid)
+            else:
+                msg = data.get("detail", f"Không thể giải tán nhóm (mã {status}).")
+                self._set_status(msg, True)
+                messagebox.showerror("Không thể thực hiện", msg)
+
+        run_async_tk(self, lambda: tcp_command(addr, "M06", "GROUP_DISBAND", {"group_id": gid}, token=tok), on_done)
 
     def transfer_and_leave(self) -> None:
         gid = self._selected_leader_group_id
@@ -1114,8 +1236,10 @@ class Module06View(ttk.Frame):
         if not messagebox.askyesno("Xác nhận bàn giao & rời nhóm", confirm_msg):
             return
 
-        url = f"{self._server_url()}/api/m06/groups/{gid}/transfer-leave"
-        payload = {"new_leader_id": new_leader_id} if new_leader_id is not None else {}
+        addr = self._server_url()
+        payload: dict[str, object] = {"group_id": gid}
+        if new_leader_id is not None:
+            payload["new_leader_id"] = new_leader_id
 
         def on_done(res):
             status, data = res
@@ -1131,11 +1255,11 @@ class Module06View(ttk.Frame):
                 if self._selected_group_id == gid:
                     self.load_group_detail(gid)
             else:
-                msg = data.get("detail", f"Thao tác thất bại (HTTP {status}).")
+                msg = data.get("detail", f"Thao tác thất bại (mã {status}).")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể thực hiện", msg)
 
-        run_async_tk(self, lambda: http_json(url, "POST", payload, token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(addr, "M06", "GROUP_TRANSFER_LEAVE", payload, token=tok), on_done)
 
 
 if __name__ == "__main__":

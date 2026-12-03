@@ -263,6 +263,7 @@ def get_public_profile(viewer_id: int, target_id: int) -> dict | None:
             )
             SELECT target."MaNguoiDung", target."HoTen", target."AnhDaiDien",
                    target."GioiThieu", target."SoDienThoai", target."Email",
+                   target."MaSinhVien", lop."TenCongDong" AS "TenLop",
                    target."CaiDatRiengTu",
                    EXISTS (
                        SELECT 1 FROM "KetBan" k
@@ -287,6 +288,7 @@ def get_public_profile(viewer_id: int, target_id: int) -> dict | None:
                          )
                    ) AS blocked
             FROM "NguoiDung" target
+            LEFT JOIN "CongDong" lop ON lop."MaCongDong" = target."MaLop"
             WHERE target."MaNguoiDung" = %s AND target."TrangThai" = 'HoatDong'
             """,
             (viewer_id, target_id, viewer_id, viewer_id, viewer_id, viewer_id, target_id),
@@ -306,6 +308,8 @@ def get_public_profile(viewer_id: int, target_id: int) -> dict | None:
         "full_name": row["HoTen"],
         "avatar": row["AnhDaiDien"],
         "bio": row["GioiThieu"],
+        "student_code": row.get("MaSinhVien"),
+        "class_name": row.get("TenLop"),
     }
     is_owner = viewer_id == target_id
     for key, column in (("hienSdt", "SoDienThoai"), ("hienEmail", "Email")):
@@ -325,13 +329,16 @@ def block_user(user_id: int, target_id: int) -> bool:
     with get_conn() as conn, conn.cursor() as cur:
         cur.execute(
             """
-            SELECT 1 FROM "NguoiDung"
+            SELECT "VaiTro" FROM "NguoiDung"
             WHERE "MaNguoiDung" = %s AND "TrangThai" = 'HoatDong'
             """,
             (target_id,),
         )
-        if cur.fetchone() is None:
+        target_row = cur.fetchone()
+        if target_row is None:
             return False
+        if target_row.get("VaiTro") == "QuanTriVien":
+            raise ValueError("Không thể chặn tài khoản Quản trị viên hệ thống.")
         cur.execute(
             """
             DELETE FROM "KetBan"

@@ -3,15 +3,13 @@ from __future__ import annotations
 
 import threading
 import tkinter as tk
-import urllib.error
 from tkinter import messagebox, ttk
 
 import customtkinter as ctk
 
 from client_ui import PALETTE, UI_FONT, release_tk_variables, ui_font
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
-
-from .http_helper import http_json, run_async_tk
+from src.Shared.tcp_view_client import run_async_tk, tcp_command
 
 _COMMUNITY_LEVELS = [
     ("Truong", "Trường"),
@@ -40,6 +38,8 @@ class _CommunityCascadeSelector(ttk.Frame):
         self._combos: list[ttk.Combobox] = []
         self._pending_chain_ids: list[int] = []
         self._auto_select: bool = True
+        self._req_seq: int = 0
+        self._dirty_by_user: bool = False
 
         for idx, (_, label) in enumerate(_COMMUNITY_LEVELS):
             row = idx // 2
@@ -58,11 +58,19 @@ class _CommunityCascadeSelector(ttk.Frame):
     def load_roots(self, preselect_chain_ids: list[int] | None = None, auto_select: bool = True) -> None:
         self._pending_chain_ids = list(preselect_chain_ids or [])
         self._auto_select = auto_select
+        self._dirty_by_user = False
+        self._req_seq += 1
         for lvl in range(len(_COMMUNITY_LEVELS)):
             self._level_items[lvl] = []
             self._vars[lvl].set("")
             self._combos[lvl]["values"] = []
-        self._fetch_children(0, None)
+        self._fetch_children(0, None, self._req_seq)
+
+    def has_partial_selection(self) -> bool:
+        """Return True if the user changed an upper level without picking a Lớp."""
+        if not self._dirty_by_user:
+            return False
+        return self.get_selected_lop_id() is None
 
     def get_selected_lop_id(self) -> int | None:
         idx = len(_COMMUNITY_LEVELS) - 1
@@ -73,6 +81,7 @@ class _CommunityCascadeSelector(ttk.Frame):
         return None
 
     def _on_select(self, level_idx: int) -> None:
+        self._dirty_by_user = True
         self._pending_chain_ids = []
         for downstream in range(level_idx + 1, len(_COMMUNITY_LEVELS)):
             self._level_items[downstream] = []
@@ -84,35 +93,34 @@ class _CommunityCascadeSelector(ttk.Frame):
         sel = self._combos[level_idx].current()
         if sel < 0 or sel >= len(self._level_items[level_idx]):
             return
+        self._req_seq += 1
         parent_id = int(self._level_items[level_idx][sel]["MaCongDong"])
-        self._fetch_children(level_idx + 1, parent_id)
+        self._fetch_children(level_idx + 1, parent_id, self._req_seq)
 
-    def _fetch_children(self, level_idx: int, parent_id: int | None) -> None:
+    def _fetch_children(self, level_idx: int, parent_id: int | None, req_seq: int) -> None:
         base = self._get_server_url()
 
         def worker():
             try:
-                m02_url = (
-                    f"{base}/api/m02/communities/roots"
-                    if parent_id is None
-                    else f"{base}/api/m02/communities/{parent_id}/children"
-                )
-                status, data = http_json(m02_url)
+                if parent_id is None:
+                    status, data = tcp_command(base, "M02", "COMMUNITIES_ROOTS", retries=2)
+                else:
+                    status, data = tcp_command(base, "M02", "COMMUNITIES_CHILDREN", {"parent_id": parent_id}, retries=2)
                 if status == 404 or "items" not in data:
-                    q = "" if parent_id is None else f"?parent_id={parent_id}"
-                    status, data = http_json(f"{base}/api/m01/communities/children{q}")
+                    payload = {} if parent_id is None else {"parent_id": parent_id}
+                    status, data = tcp_command(base, "M01", "COMMUNITIES_CHILDREN", payload, retries=2)
                 items = data.get("items", []) if status == 200 else []
-                err_msg = None if status == 200 else data.get("detail", f"HTTP {status}")
-            except (urllib.error.URLError, OSError, ValueError) as exc:
+                err_msg = None if status == 200 else data.get("detail", f"Mã lỗi {status}")
+            except (OSError, ValueError) as exc:
                 items = []
                 err_msg = str(exc)
 
             def apply():
-                if not self.winfo_exists():
+                if not self.winfo_exists() or req_seq != self._req_seq:
                     return
                 if err_msg and self._on_error:
                     self._on_error(f"Không tải được danh sách cộng đồng: {err_msg}")
-                self._apply_items(level_idx, items)
+                self._apply_items(level_idx, items, req_seq)
 
             try:
                 self.after(0, apply)
@@ -121,7 +129,7 @@ class _CommunityCascadeSelector(ttk.Frame):
 
         threading.Thread(target=worker, daemon=True).start()
 
-    def _apply_items(self, level_idx: int, items: list[dict]) -> None:
+    def _apply_items(self, level_idx: int, items: list[dict], req_seq: int | None = None) -> None:
         self._level_items[level_idx] = items
         labels = [f"{it.get('TenCongDong', '')} ({it.get('KyHieu') or it['MaCongDong']})" for it in items]
         self._combos[level_idx]["values"] = labels
@@ -146,7 +154,7 @@ class _CommunityCascadeSelector(ttk.Frame):
         self._combos[level_idx].current(chosen_idx)
         if level_idx + 1 < len(_COMMUNITY_LEVELS):
             next_parent = int(items[chosen_idx]["MaCongDong"])
-            self._fetch_children(level_idx + 1, next_parent)
+            self._fetch_children(level_idx + 1, next_parent, self._req_seq if req_seq is None else req_seq)
 
 
 class _EmbeddedNotebookProxy:
@@ -177,7 +185,7 @@ class Module01View(ttk.Frame):
     def __init__(
         self,
         parent,
-        server_url: str = "http://127.0.0.1:8000",
+        server_url: str = "127.0.0.1:9000",
         on_auth_success=None,
         get_server_url=None,
         on_logout=None,
@@ -185,7 +193,7 @@ class Module01View(ttk.Frame):
         on_profile_updated=None,
     ):
         super().__init__(parent, padding=0 if embedded_shell else 12)
-        self.server_url = server_url or "http://127.0.0.1:8000"
+        self.server_url = server_url or "127.0.0.1:9000"
         self.on_auth_success = on_auth_success
         self._get_server_url_cb = get_server_url
         self.on_logout = on_logout
@@ -1067,6 +1075,13 @@ class Module01View(ttk.Frame):
                 self.fp_new_pw,
             ):
                 var.set("")
+            if hasattr(self, "cp_show_pw"):
+                self.cp_show_pw.set(False)
+                for ent in getattr(self, "_cp_entries", ()):
+                    try:
+                        ent.configure(show="•")
+                    except Exception:
+                        pass
             self._set_status("", False)
             if self._admin_view is not None and hasattr(self._admin_view, "on_session_changed"):
                 self._admin_view.on_session_changed()
@@ -1138,9 +1153,9 @@ class Module01View(ttk.Frame):
                 if self.on_auth_success:
                     self.on_auth_success(data)
             else:
-                self._set_status(data.get("detail", f"Đăng nhập thất bại (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Đăng nhập thất bại (mã {status})."), True)
 
-        self._run_async(lambda: http_json(f"{base}/api/m01/auth/login", "POST", {"email": email, "password": pw}), on_done)
+        self._run_async(lambda: tcp_command(base, "M01", "AUTH_LOGIN", {"email": email, "password": pw}), on_done)
 
     def _handle_register(self) -> None:
         pw = self.reg_pw.get()
@@ -1174,9 +1189,9 @@ class Module01View(ttk.Frame):
                 if self.on_auth_success:
                     self.on_auth_success(data)
             else:
-                self._set_status(data.get("detail", f"Đăng ký thất bại (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Đăng ký thất bại (mã {status})."), True)
 
-        self._run_async(lambda: http_json(f"{base}/api/m01/auth/register", "POST", payload), on_done)
+        self._run_async(lambda: tcp_command(base, "M01", "AUTH_REGISTER", payload), on_done)
 
     def _handle_logout(self) -> None:
         if not self.access_token:
@@ -1194,7 +1209,7 @@ class Module01View(ttk.Frame):
             if callable(self.on_logout):
                 self.on_logout()
 
-        self._run_async(lambda: http_json(f"{base}/api/m01/auth/logout", "POST", {}, token=tok), on_done)
+        self._run_async(lambda: tcp_command(base, "M01", "AUTH_LOGOUT", {}, token=tok), on_done)
 
     def _handle_request_otp(self) -> None:
         email = self.fp_email.get().strip()
@@ -1214,9 +1229,9 @@ class Module01View(ttk.Frame):
                 self.otp_hint_lbl.config(text=hint)
                 self._set_status("Đã gửi yêu cầu OTP.", False)
             else:
-                self._set_status(data.get("detail", f"Lỗi gửi OTP (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Lỗi gửi OTP (mã {status})."), True)
 
-        self._run_async(lambda: http_json(f"{base}/api/m01/auth/forgot-otp", "POST", {"email": email}), on_done)
+        self._run_async(lambda: tcp_command(base, "M01", "AUTH_FORGOT_OTP", {"email": email}), on_done)
 
     def _handle_reset_pw(self) -> None:
         email = self.fp_email.get().strip()
@@ -1235,18 +1250,19 @@ class Module01View(ttk.Frame):
                 self.notebook.select(self.login_tab)
                 self._set_status(data.get("message", "Đặt lại mật khẩu thành công."), False)
             else:
-                self._set_status(data.get("detail", f"Đặt lại mật khẩu thất bại (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Đặt lại mật khẩu thất bại (mã {status})."), True)
 
         self._run_async(
-            lambda: http_json(
-                f"{base}/api/m01/auth/reset-pw",
-                "POST",
+            lambda: tcp_command(
+                base,
+                "M01",
+                "AUTH_RESET_PW",
                 {"email": email, "otp": otp, "new_password": new_pw},
             ),
             on_done,
         )
 
-    def _handle_refresh_profile(self) -> None:
+    def _handle_refresh_profile(self, *, silent: bool = False) -> None:
         if not self.access_token:
             return
         base = self.get_server_url()
@@ -1257,26 +1273,39 @@ class Module01View(ttk.Frame):
             if status == 200 and data.get("user"):
                 self.current_user = data["user"]
                 self._populate_profile(self.current_user)
-                self._set_status("Đã tải lại thông tin tài khoản.", False)
-            else:
-                self._set_status(data.get("detail", f"Không tải được hồ sơ (HTTP {status})."), True)
+                if callable(self._on_profile_updated):
+                    self._on_profile_updated(self.current_user)
+                if not silent:
+                    self._set_status("Đã tải lại thông tin tài khoản.", False)
+            elif not silent:
+                self._set_status(data.get("detail", f"Không tải được hồ sơ (mã {status})."), True)
 
-        self._run_async(lambda: http_json(f"{base}/api/m01/users/me", "GET", token=tok), on_done)
+        self._run_async(lambda: tcp_command(base, "M01", "USER_ME", token=tok, retries=2), on_done)
 
     def _handle_save_profile(self) -> None:
         if not self.access_token:
             return
+        ho_ten = self.prof_name.get().strip()
+        if len(ho_ten) < 2:
+            self._set_status("Họ tên phải có ít nhất 2 ký tự.", True)
+            return
         if self._is_admin_profile:
             payload: dict[str, object] = {
-                "ho_ten": self.prof_name.get().strip(),
+                "ho_ten": ho_ten,
                 "so_dien_thoai": self.prof_phone.get().strip(),
                 "anh_dai_dien": self.prof_avatar.get().strip(),
                 "gioi_thieu": self.prof_bio.get().strip(),
             }
         else:
+            if self.prof_cascade.has_partial_selection():
+                self._set_status(
+                    "Bạn đã thay đổi đơn vị đào tạo nhưng chưa chọn Lớp sinh hoạt mới. Vui lòng chọn đủ tới cấp Lớp.",
+                    True,
+                )
+                return
             lop_id = self.prof_cascade.get_selected_lop_id()
             payload = {
-                "ho_ten": self.prof_name.get().strip(),
+                "ho_ten": ho_ten,
                 "ma_sinh_vien": self.prof_mssv.get().strip(),
                 "so_dien_thoai": self.prof_phone.get().strip(),
                 "anh_dai_dien": self.prof_avatar.get().strip(),
@@ -1302,18 +1331,25 @@ class Module01View(ttk.Frame):
                     self._on_profile_updated(self.current_user)
                 self._set_status(data.get("message", "Cập nhật hồ sơ thành công."), False)
             else:
-                self._set_status(data.get("detail", f"Lưu hồ sơ thất bại (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Lưu hồ sơ thất bại (mã {status})."), True)
 
-        self._run_async(lambda: http_json(f"{base}/api/m01/users/profile", "PUT", payload, token=tok), on_done)
+        self._run_async(lambda: tcp_command(base, "M01", "USER_PROFILE_UPDATE", payload, token=tok), on_done)
 
     def _handle_change_password(self) -> None:
         if not self.access_token:
             return
+        old_pw = self.cp_old.get()
         new_pw = self.cp_new.get()
+        if not old_pw:
+            self._set_status("Vui lòng nhập mật khẩu hiện tại.", True)
+            return
+        if len(new_pw) < 6:
+            self._set_status("Mật khẩu mới phải có ít nhất 6 ký tự.", True)
+            return
         if new_pw != self.cp_new2.get():
             self._set_status("Mật khẩu mới nhập lại không khớp.", True)
             return
-        payload = {"old_password": self.cp_old.get(), "new_password": new_pw}
+        payload = {"old_password": old_pw, "new_password": new_pw}
         base = self.get_server_url()
         tok = self.access_token
 
@@ -1323,9 +1359,17 @@ class Module01View(ttk.Frame):
                 self.cp_old.set("")
                 self.cp_new.set("")
                 self.cp_new2.set("")
-                messagebox.showinfo("Thành công", data.get("message", "Đổi mật khẩu thành công."))
-                self._set_status(data.get("message", "Đổi mật khẩu thành công."), False)
+                msg = data.get(
+                    "message",
+                    "Đổi mật khẩu thành công. Phiên cũ đã được thu hồi — vui lòng đăng nhập lại bằng mật khẩu mới.",
+                )
+                messagebox.showinfo("Đổi mật khẩu thành công", msg)
+                self.access_token = ""
+                self.current_user = None
+                self._refresh_session_ui()
+                if callable(self.on_logout):
+                    self.on_logout()
             else:
-                self._set_status(data.get("detail", f"Đổi mật khẩu thất bại (HTTP {status})."), True)
+                self._set_status(data.get("detail", f"Đổi mật khẩu thất bại (mã {status})."), True)
 
-        self._run_async(lambda: http_json(f"{base}/api/m01/users/password", "PUT", payload, token=tok), on_done)
+        self._run_async(lambda: tcp_command(base, "M01", "USER_PASSWORD", payload, token=tok), on_done)

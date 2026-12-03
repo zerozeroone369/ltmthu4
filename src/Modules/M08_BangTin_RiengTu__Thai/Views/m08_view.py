@@ -4,7 +4,7 @@ from __future__ import annotations
 import queue
 import threading
 import tkinter as tk
-from tkinter import ttk
+from tkinter import messagebox, ttk
 from typing import Callable
 
 import customtkinter as ctk
@@ -17,7 +17,7 @@ from client_ui import (
     release_tk_variables,
     ui_font,
 )
-from src.Shared.client_api import ApiError, path_segment, query_path, request_json
+from src.Shared.tcp_view_client import TCPClientError, tcp_request
 
 PRIVACY_LABELS = {
     "ChiMinhToi": "Chỉ mình tôi",
@@ -142,7 +142,7 @@ class _CommentsDialog(ctk.CTkToplevel):
         self.transient(parent)
         self._load_comments()
 
-    def _run_api(self, method: str, path: str, payload: dict | None, on_ok) -> None:
+    def _run_tcp(self, module: str, action: str, payload: dict | None, on_ok, *, retries: int = 0) -> None:
         tok = self._token_provider().strip()
         base = self._server_url_provider().strip()
         if not tok or not base:
@@ -151,9 +151,9 @@ class _CommentsDialog(ctk.CTkToplevel):
 
         def worker():
             try:
-                res = request_json(base, method, path, tok, payload)
+                res = tcp_request(base, module, action, token=tok, payload=payload, retries=retries)
                 err = None
-            except ApiError as exc:
+            except TCPClientError as exc:
                 res, err = None, str(exc)
 
             def apply():
@@ -172,7 +172,7 @@ class _CommentsDialog(ctk.CTkToplevel):
         threading.Thread(target=worker, daemon=True).start()
 
     def _load_comments(self) -> None:
-        self._run_api("GET", f"/api/m03/posts/{self._post_id}/comments", None, self._render_comments)
+        self._run_tcp("M03", "COMMENT_LIST", {"post_id": self._post_id}, self._render_comments, retries=2)
 
     def _render_comments(self, resp: dict) -> None:
         items = resp.get("items") or []
@@ -256,19 +256,19 @@ class _CommentsDialog(ctk.CTkToplevel):
             self.input_var.set("")
             self._load_comments()
 
-        self._run_api("POST", f"/api/m03/posts/{self._post_id}/comments", {"noi_dung": text}, on_ok)
+        self._run_tcp("M03", "COMMENT_CREATE", {"post_id": self._post_id, "noi_dung": text}, on_ok)
 
     def _delete_comment(self, comment_id: int) -> None:
-        self._run_api(
-            "DELETE",
-            f"/api/m03/posts/{self._post_id}/comments/{comment_id}",
-            None,
+        self._run_tcp(
+            "M03",
+            "COMMENT_DELETE",
+            {"post_id": self._post_id, "comment_id": comment_id},
             lambda _resp: self._load_comments(),
         )
 
 
 class _UserProfileDialog(ctk.CTkToplevel):
-    """Minimalist public student profile card using GET /api/m08/users/{id}/profile."""
+    """Minimalist public student profile card using TCP command M08.USER_PROFILE."""
 
     def __init__(
         self,
@@ -390,7 +390,7 @@ class _UserProfileDialog(ctk.CTkToplevel):
         self.transient(parent)
         self._load_profile()
 
-    def _run_api(self, method: str, path: str, payload: dict | None, on_ok) -> None:
+    def _run_tcp(self, module: str, action: str, payload: dict | None, on_ok, *, retries: int = 0) -> None:
         tok = self._token_provider().strip()
         base = self._server_url_provider().strip()
         if not tok or not base:
@@ -398,9 +398,9 @@ class _UserProfileDialog(ctk.CTkToplevel):
 
         def worker():
             try:
-                res = request_json(base, method, path, tok, payload)
+                res = tcp_request(base, module, action, token=tok, payload=payload, retries=retries)
                 err = None
-            except ApiError as exc:
+            except TCPClientError as exc:
                 res, err = None, str(exc)
 
             def apply():
@@ -420,24 +420,27 @@ class _UserProfileDialog(ctk.CTkToplevel):
 
     def _load_profile(self) -> None:
         def on_ok(resp: dict):
-            prof = resp.get("profile") or {}
-            full_name = prof.get("HoTen") or self._fallback_name
+            prof = resp.get("profile") if isinstance(resp.get("profile"), dict) else (resp if isinstance(resp, dict) else {})
+            full_name = prof.get("full_name") or prof.get("HoTen") or self._fallback_name
             self._fallback_name = full_name
             self.name_lbl.configure(text=full_name)
             lines = []
-            if prof.get("MaSinhVien"):
-                lines.append(f"MSSV: {prof['MaSinhVien']}")
-            if prof.get("TenLop"):
-                lines.append(f"Lớp sinh hoạt: {prof['TenLop']}")
-            email = prof.get("Email")
-            phone = prof.get("SoDienThoai")
+            mssv = prof.get("student_code") or prof.get("MaSinhVien")
+            if mssv:
+                lines.append(f"MSSV: {mssv}")
+            lop = prof.get("class_name") or prof.get("TenLop")
+            if lop:
+                lines.append(f"Lớp sinh hoạt: {lop}")
+            email = prof.get("email") if "email" in prof else prof.get("Email")
+            phone = prof.get("phone") if "phone" in prof else prof.get("SoDienThoai")
             lines.append(f"Email: {email if email else 'Đã ẩn theo quyền riêng tư'}")
             lines.append(f"Số điện thoại: {phone if phone else 'Đã ẩn theo quyền riêng tư'}")
-            if prof.get("GioiThieu"):
-                lines.append(f"\nGiới thiệu: {prof['GioiThieu']}")
+            bio = prof.get("bio") or prof.get("GioiThieu")
+            if bio:
+                lines.append(f"\nGiới thiệu: {bio}")
             self.meta_lbl.configure(text="\n".join(lines))
 
-        self._run_api("GET", f"/api/m08/users/{self._user_id}/profile", None, on_ok)
+        self._run_tcp("M08", "USER_PROFILE", {"target_id": self._user_id}, on_ok, retries=2)
 
     def _chat_now(self) -> None:
         if callable(self._on_open_chat):
@@ -445,9 +448,9 @@ class _UserProfileDialog(ctk.CTkToplevel):
             self.destroy()
 
     def _add_friend(self) -> None:
-        self._run_api(
-            "POST",
-            "/api/m03/friends/request",
+        self._run_tcp(
+            "M03",
+            "FRIEND_REQUEST",
             {"ma_nguoi_nhan": self._user_id},
             lambda r: self.feedback_lbl.configure(
                 text=r.get("message", "Đã gửi lời mời kết bạn."),
@@ -456,12 +459,168 @@ class _UserProfileDialog(ctk.CTkToplevel):
         )
 
     def _block_now(self) -> None:
+        if not messagebox.askyesno(
+            "Xác nhận chặn liên lạc",
+            f"Bạn có chắc muốn chặn '{self._fallback_name}'?\nQuan hệ bạn bè (nếu có) sẽ bị hủy và hai bên không còn thấy bài viết của nhau.",
+            parent=self,
+        ):
+            return
+
         def on_ok(_r):
             if callable(self._on_blocked):
                 self._on_blocked()
             self.destroy()
 
-        self._run_api("POST", f"/api/m08/block/{self._user_id}", {}, on_ok)
+        self._run_tcp("M08", "BLOCK_ADD", {"target_id": self._user_id}, on_ok)
+
+
+class _EditPostDialog(ctk.CTkToplevel):
+    """Minimalist inline modal for editing a student's own post (TCP M03.POST_UPDATE)."""
+
+    def __init__(
+        self,
+        parent,
+        *,
+        post_id: int,
+        initial_content: str,
+        initial_category: str,
+        server_url_provider: Callable[[], str],
+        token_provider: Callable[[], str],
+        on_saved: Callable[[], None] | None = None,
+    ):
+        super().__init__(parent)
+        self.title(f"Chỉnh sửa bài viết #{post_id}")
+        self.geometry("520x310")
+        self.minsize(420, 260)
+        self.configure(fg_color=PALETTE["bg_card"])
+
+        self._post_id = post_id
+        self._server_url_provider = server_url_provider
+        self._token_provider = token_provider
+        self._on_saved = on_saved
+
+        body = ctk.CTkFrame(self, fg_color=PALETTE["bg_card"])
+        body.pack(fill="both", expand=True, padx=20, pady=18)
+
+        ctk.CTkLabel(
+            body,
+            text=f"Chỉnh sửa bài viết #{post_id}",
+            font=ui_font(15, "bold"),
+            text_color=PALETTE["text_main"],
+            anchor="w",
+        ).pack(fill="x", pady=(0, 10))
+
+        cat_row = ctk.CTkFrame(body, fg_color="transparent")
+        cat_row.pack(fill="x", pady=(0, 8))
+        ctk.CTkLabel(cat_row, text="Chủ đề:", font=ui_font(12, "bold"), text_color=PALETTE["text_muted"]).pack(side="left")
+        default_lbl = next(
+            (lbl for code, lbl in POST_COMPOSER_CATEGORIES if code == initial_category),
+            POST_COMPOSER_CATEGORIES[0][1],
+        )
+        self.cat_var = tk.StringVar(value=default_lbl)
+        ctk.CTkOptionMenu(
+            cat_row,
+            variable=self.cat_var,
+            values=[lbl for _, lbl in POST_COMPOSER_CATEGORIES],
+            fg_color=PALETTE["bg_subtle"],
+            button_color=PALETTE["bg_hover"],
+            button_hover_color=PALETTE["border_strong"],
+            text_color=PALETTE["text_main"],
+            dropdown_fg_color="#FFFFFF",
+            dropdown_hover_color=PALETTE["bg_subtle"],
+            dropdown_text_color=PALETTE["text_main"],
+            corner_radius=8,
+            height=30,
+            width=140,
+            font=ui_font(12),
+        ).pack(side="left", padx=(8, 0))
+
+        self.txt = ctk.CTkTextbox(
+            body,
+            height=120,
+            corner_radius=10,
+            fg_color=PALETTE["bg_subtle"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            text_color=PALETTE["text_main"],
+            font=ui_font(13),
+        )
+        self.txt.pack(fill="both", expand=True, pady=(0, 10))
+        self.txt.insert("1.0", initial_content)
+
+        foot = ctk.CTkFrame(body, fg_color="transparent")
+        foot.pack(fill="x")
+        self.err_lbl = ctk.CTkLabel(foot, text="", font=ui_font(11), text_color=PALETTE["danger"])
+        self.err_lbl.pack(side="left")
+        self.save_btn = ctk.CTkButton(
+            foot,
+            text="Lưu thay đổi",
+            command=self._submit,
+            fg_color=PALETTE["student_accent"],
+            hover_color=PALETTE["accent_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=8,
+            height=34,
+            width=110,
+        )
+        self.save_btn.pack(side="right")
+        ctk.CTkButton(
+            foot,
+            text="Hủy",
+            command=self.destroy,
+            fg_color="transparent",
+            hover_color=PALETTE["bg_subtle"],
+            text_color=PALETTE["text_muted"],
+            font=ui_font(12),
+            corner_radius=8,
+            height=34,
+            width=64,
+        ).pack(side="right", padx=(0, 8))
+
+        self.transient(parent)
+
+    def _submit(self) -> None:
+        content = self.txt.get("1.0", "end").strip()
+        if not content:
+            self.err_lbl.configure(text="Nội dung bài viết không được để trống.")
+            return
+        cat_code = POST_CAT_LABEL_TO_CODE.get(self.cat_var.get(), "HocTap")
+        tok = self._token_provider().strip()
+        base = self._server_url_provider().strip()
+        self.save_btn.configure(state="disabled")
+        self.err_lbl.configure(text="Đang lưu...", text_color=PALETTE["text_muted"])
+
+        def worker():
+            try:
+                tcp_request(
+                    base,
+                    "M03",
+                    "POST_UPDATE",
+                    token=tok,
+                    payload={"post_id": self._post_id, "noi_dung": content, "danh_muc": cat_code},
+                )
+                err = None
+            except TCPClientError as exc:
+                err = str(exc)
+
+            def apply():
+                if not self.winfo_exists():
+                    return
+                if err:
+                    self.save_btn.configure(state="normal")
+                    self.err_lbl.configure(text=err, text_color=PALETTE["danger"])
+                else:
+                    if callable(self._on_saved):
+                        self._on_saved()
+                    self.destroy()
+
+            try:
+                self.after(0, apply)
+            except tk.TclError:
+                pass
+
+        threading.Thread(target=worker, daemon=True).start()
 
 
 class Module08View(ttk.Frame):
@@ -491,6 +650,7 @@ class Module08View(ttk.Frame):
         self._session_seq = 0
         self._communities: list[dict] = []
         self._feed_items: list[dict] = []
+        self._my_posts_items: list[dict] = []
         self._search_users_data: list[dict] = []
         self._drain_after_id: str | None = None
 
@@ -538,7 +698,7 @@ class Module08View(ttk.Frame):
 
         self.tab_segment = ctk.CTkSegmentedButton(
             sub_inner,
-            values=["Bảng tin", "Riêng tư & Chặn"],
+            values=["Bảng tin", "Bài viết của tôi", "Riêng tư & Chặn"],
             command=self._switch_subtab,
             fg_color=PALETTE["bg_subtle"],
             selected_color="#FFFFFF",
@@ -548,7 +708,7 @@ class Module08View(ttk.Frame):
             text_color=PALETTE["text_main"],
             corner_radius=9,
             height=32,
-            width=260,
+            width=370,
             font=ui_font(12, "bold"),
         )
         self.tab_segment.set("Bảng tin")
@@ -567,18 +727,38 @@ class Module08View(ttk.Frame):
         self.stage.pack(fill="both", expand=True)
 
         self.feed_tab = ctk.CTkFrame(self.stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
+        self.my_posts_tab = ctk.CTkFrame(self.stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
         self.privacy_tab = ctk.CTkFrame(self.stage, fg_color=PALETTE["bg_canvas"], corner_radius=0)
 
         self._build_feed()
+        self._build_my_posts()
         self._build_privacy()
         self._switch_subtab("Bảng tin")
 
+    def show_section(self, section: str) -> None:
+        """Switch subtab cleanly from sidebar ('feed' | 'my_posts' | 'privacy')."""
+        mapping = {
+            "feed": "Bảng tin",
+            "my_posts": "Bài viết của tôi",
+            "privacy": "Riêng tư & Chặn",
+        }
+        name = mapping.get(section, "Bảng tin")
+        try:
+            self.tab_segment.set(name)
+        except Exception:
+            pass
+        self._switch_subtab(name)
+
     def _switch_subtab(self, name: str) -> None:
+        for tab in (self.feed_tab, self.my_posts_tab, self.privacy_tab):
+            tab.pack_forget()
         if name == "Riêng tư & Chặn":
-            self.feed_tab.pack_forget()
             self.privacy_tab.pack(fill="both", expand=True)
+        elif name == "Bài viết của tôi":
+            self.my_posts_tab.pack(fill="both", expand=True)
+            if self.token_provider().strip():
+                self.refresh_my_posts()
         else:
-            self.privacy_tab.pack_forget()
             self.feed_tab.pack(fill="both", expand=True)
 
     def _build_feed(self) -> None:
@@ -809,6 +989,75 @@ class Module08View(ttk.Frame):
         # Compatibility ref
         self.feed_text = tk.Text(self, state="disabled", height=1)
 
+    def _build_my_posts(self) -> None:
+        shell = ctk.CTkFrame(self.my_posts_tab, fg_color="transparent")
+        shell.pack(fill="both", expand=True, padx=22, pady=16)
+
+        hdr_card = ctk.CTkFrame(
+            shell,
+            fg_color="#FFFFFF",
+            corner_radius=14,
+            border_width=1,
+            border_color=PALETTE["border"],
+        )
+        hdr_card.pack(fill="x", pady=(0, 12))
+        h_in = ctk.CTkFrame(hdr_card, fg_color="transparent")
+        h_in.pack(fill="x", padx=16, pady=12)
+
+        left = ctk.CTkFrame(h_in, fg_color="transparent")
+        left.pack(side="left", fill="x", expand=True)
+        ctk.CTkLabel(
+            left,
+            text="Bài viết của tôi",
+            font=ui_font(15, "bold"),
+            text_color=PALETTE["text_main"],
+            anchor="w",
+        ).pack(anchor="w")
+        self.my_posts_sub_lbl = ctk.CTkLabel(
+            left,
+            text="Quản lý, chỉnh sửa, xóa bài viết của chính bạn và xem bình luận bên dưới.",
+            font=ui_font(11),
+            text_color=PALETTE["text_muted"],
+            anchor="w",
+        )
+        self.my_posts_sub_lbl.pack(anchor="w")
+
+        ctk.CTkButton(
+            h_in,
+            text="+ Viết bài mới",
+            command=self.focus_composer,
+            fg_color=PALETTE["student_accent"],
+            hover_color=PALETTE["accent_hover"],
+            text_color="#FFFFFF",
+            font=ui_font(12, "bold"),
+            corner_radius=999,
+            height=32,
+            width=112,
+        ).pack(side="right", padx=(8, 0))
+        ctk.CTkButton(
+            h_in,
+            text="Làm mới",
+            command=self.refresh_my_posts,
+            fg_color=PALETTE["bg_subtle"],
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["text_main"],
+            border_width=1,
+            border_color=PALETTE["border"],
+            font=ui_font(12),
+            corner_radius=8,
+            height=32,
+            width=82,
+        ).pack(side="right")
+
+        self.my_posts_container = ctk.CTkScrollableFrame(
+            shell,
+            fg_color="transparent",
+            corner_radius=0,
+            scrollbar_button_color=PALETTE["border_strong"],
+            scrollbar_button_hover_color=PALETTE["text_light"],
+        )
+        self.my_posts_container.pack(fill="both", expand=True)
+
     def _build_privacy(self) -> None:
         scroll = ctk.CTkScrollableFrame(self.privacy_tab, fg_color="transparent")
         scroll.pack(fill="both", expand=True, padx=22, pady=16)
@@ -1010,7 +1259,7 @@ class Module08View(ttk.Frame):
         self.blocks_tree.pack(side="left", fill="both", expand=True)
         sb_blk.pack(side="right", fill="y")
 
-    def _request_async(self, method: str, path: str, payload: dict | None, on_success) -> None:
+    def _request_async(self, module: str, action: str, payload: dict | None, on_success, *, retries: int = 0) -> None:
         token = self.token_provider().strip()
         server_url = self.server_url_provider().strip()
         if not token or not server_url:
@@ -1019,13 +1268,13 @@ class Module08View(ttk.Frame):
 
         def worker() -> None:
             try:
-                result = request_json(server_url, method, path, token, payload)
-            except ApiError as exc:
+                result = tcp_request(server_url, module, action, token=token, payload=payload, retries=retries)
+            except TCPClientError as exc:
                 self._events.put((req_seq, None, None, str(exc)))
             else:
                 self._events.put((req_seq, on_success, result, None))
 
-        threading.Thread(target=worker, name="m08-http", daemon=True).start()
+        threading.Thread(target=worker, name="m08-tcp", daemon=True).start()
 
     def _drain_events(self) -> None:
         while True:
@@ -1106,7 +1355,7 @@ class Module08View(ttk.Frame):
                             break
                 self.comp_comm_var.set(chosen)
 
-        self._request_async("GET", "/api/m02/communities/tree", None, on_ok)
+        self._request_async("M02", "COMMUNITIES_TREE", None, on_ok, retries=2)
 
     def _submit_quick_post(self) -> None:
         content = self.composer_text.get("1.0", "end").strip()
@@ -1127,21 +1376,22 @@ class Module08View(ttk.Frame):
             self.composer_text.delete("1.0", "end")
             self.status_var.set("Đã đăng bài viết mới.")
             self.refresh_feed()
+            self.refresh_my_posts()
 
         def worker() -> None:
             token = self.token_provider().strip()
             base = self.server_url_provider().strip()
             req_seq = self._session_seq
             try:
-                res = request_json(
+                res = tcp_request(
                     base,
-                    "POST",
-                    "/api/m03/posts",
-                    token,
-                    {"cong_dong_id": comm_id, "danh_muc": cat_code, "noi_dung": content},
+                    "M03",
+                    "POST_CREATE",
+                    token=token,
+                    payload={"cong_dong_id": comm_id, "danh_muc": cat_code, "noi_dung": content},
                 )
                 self._events.put((req_seq, on_ok, res, None))
-            except ApiError as exc:
+            except TCPClientError as exc:
                 self._events.put(
                     (req_seq, lambda _r: (self.btn_publish.configure(state="normal"), self.status_var.set(str(exc))), {}, None)
                 )
@@ -1151,18 +1401,119 @@ class Module08View(ttk.Frame):
     def refresh_feed(self) -> None:
         selected_label = self.category_var.get()
         cat_code = FEED_LABEL_TO_CODE.get(selected_label, selected_label)
-        path = query_path(
-            "/api/m08/feed",
-            category=None if cat_code in {"", "Tất cả"} else cat_code,
-            limit=50,
-            offset=0,
-        )
+        payload: dict[str, object] = {"limit": 50, "offset": 0}
+        if cat_code not in {"", "Tất cả"}:
+            payload["category"] = cat_code
         self.status_var.set("Đang tải...")
-        self._request_async("GET", path, None, self._show_feed)
+        self._request_async("M08", "FEED", payload, self._show_feed, retries=2)
 
     def _clear_cards(self) -> None:
         for child in self.cards_container.winfo_children():
             child.destroy()
+
+    def _clear_my_posts_cards(self) -> None:
+        if hasattr(self, "my_posts_container"):
+            for child in self.my_posts_container.winfo_children():
+                child.destroy()
+
+    def _current_user_id(self) -> int | None:
+        me = self._get_current_user() or {}
+        uid = me.get("MaNguoiDung")
+        if uid is None:
+            return None
+        try:
+            return int(uid)
+        except (TypeError, ValueError):
+            return None
+
+    def refresh_my_posts(self) -> None:
+        if not self.token_provider().strip():
+            return
+        self._request_async("M03", "POST_LIST", {"mine": True, "limit": 100}, self._show_my_posts, retries=2)
+
+    def _show_my_posts(self, response: dict) -> None:
+        raw_items = response.get("items")
+        if not isinstance(raw_items, list):
+            return
+        my_id = self._current_user_id()
+        mine: list[dict] = []
+        for p in raw_items:
+            if not isinstance(p, dict):
+                continue
+            uid = p.get("MaNguoiDung")
+            if my_id is not None and uid is not None and int(uid) == my_id:
+                mine.append(
+                    {
+                        "item_type": "BaiViet",
+                        "item_id": p.get("MaBaiViet"),
+                        "author_id": uid,
+                        "author_name": p.get("TenTacGia") or "Bạn",
+                        "community_name": p.get("TenCongDong") or "Cộng đồng",
+                        "category": p.get("DanhMuc") or "HocTap",
+                        "title": "",
+                        "content": p.get("NoiDung") or "",
+                        "attachment": p.get("TepDinhKem") or "",
+                        "created_at": p.get("NgayTao"),
+                        "likes_count": p.get("SoLuotThich", 0),
+                        "comments_count": p.get("SoBinhLuan", 0),
+                        "liked_by_me": bool(p.get("liked_by_me")),
+                    }
+                )
+        self._my_posts_items = mine
+        self._clear_my_posts_cards()
+        self.my_posts_sub_lbl.configure(
+            text=f"Bạn đã đăng {len(mine)} bài viết · Có thể chỉnh sửa, xóa bài của mình và theo dõi bình luận bên dưới."
+        )
+        if not mine:
+            empty = ctk.CTkFrame(
+                self.my_posts_container,
+                fg_color="#FFFFFF",
+                corner_radius=14,
+                border_width=1,
+                border_color=PALETTE["border"],
+            )
+            empty.pack(fill="x", pady=6)
+            ctk.CTkLabel(
+                empty,
+                text="Bạn chưa đăng bài viết nào",
+                font=ui_font(14, "bold"),
+                text_color=PALETTE["text_main"],
+            ).pack(pady=(28, 4))
+            ctk.CTkLabel(
+                empty,
+                text="Bấm '+ Viết bài mới' để chia sẻ ghi chú, câu hỏi hoặc thảo luận đầu tiên với lớp học.",
+                font=ui_font(12),
+                text_color=PALETTE["text_light"],
+            ).pack(pady=(0, 28))
+            return
+        for item in mine:
+            self._render_feed_card(item, container=self.my_posts_container)
+
+    def _delete_own_post(self, post_id: int) -> None:
+        if not messagebox.askyesno("Xác nhận xóa bài viết", f"Bạn có chắc muốn xóa bài viết #{post_id} của mình?"):
+            return
+
+        def on_ok(_resp: dict) -> None:
+            self.status_var.set(f"Đã xóa bài viết #{post_id}.")
+            self.refresh_feed()
+            self.refresh_my_posts()
+
+        self._request_async("M03", "POST_DELETE", {"post_id": post_id}, on_ok)
+
+    def _open_edit_post(self, post_id: int, content: str, category: str) -> None:
+        _EditPostDialog(
+            self,
+            post_id=post_id,
+            initial_content=content,
+            initial_category=category,
+            server_url_provider=self.server_url_provider,
+            token_provider=self.token_provider,
+            on_saved=lambda: (
+                self.status_var.set(f"Đã cập nhật bài viết #{post_id}."),
+                self.refresh_feed(),
+                self.refresh_my_posts(),
+            ),
+        )
 
     def _show_feed(self, response: dict) -> None:
         items = response.get("items")
@@ -1195,13 +1546,14 @@ class Module08View(ttk.Frame):
             ).pack(pady=(0, 28))
         else:
             for item in self._feed_items:
-                self._render_feed_card(item)
+                self._render_feed_card(item, container=self.cards_container)
 
         self.status_var.set(f"{len(self._feed_items)} bài viết")
 
-    def _render_feed_card(self, item: dict) -> None:
+    def _render_feed_card(self, item: dict, container=None) -> None:
+        host = container or self.cards_container
         card = ctk.CTkFrame(
-            self.cards_container,
+            host,
             fg_color="#FFFFFF",
             corner_radius=14,
             border_width=1,
@@ -1214,26 +1566,30 @@ class Module08View(ttk.Frame):
         item_type = item.get("item_type") or "BaiViet"
         item_id = int(item.get("item_id") or 0)
         author_id = item.get("author_id")
+        my_id = self._current_user_id()
+        is_mine = my_id is not None and author_id is not None and int(author_id) == my_id
         author_name = item.get("author_name") or "Thành viên"
         community_name = item.get("community_name") or "Cộng đồng"
         created_text = format_relative_time(item.get("created_at"))
-        category_label = FEED_CODE_TO_LABEL.get(str(item.get("category") or ""), str(item.get("category") or ""))
+        category_code = str(item.get("category") or "HocTap")
+        category_label = FEED_CODE_TO_LABEL.get(category_code, category_code)
 
         # Card Header
         hdr = ctk.CTkFrame(inner, fg_color="transparent")
         hdr.pack(fill="x")
 
         initials = "".join(p[0] for p in author_name.split()[:2]).upper() or "SV"
+        clickable_profile = bool(author_id and not is_mine)
         av = ctk.CTkLabel(
             hdr,
             text=initials,
-            fg_color=PALETTE["bg_subtle"],
-            text_color=PALETTE["text_main"],
+            fg_color=PALETTE["student_soft"] if is_mine else PALETTE["bg_subtle"],
+            text_color=PALETTE["student_text"] if is_mine else PALETTE["text_main"],
             font=ui_font(11, "bold"),
             corner_radius=999,
             width=34,
             height=34,
-            cursor="hand2" if author_id else "arrow",
+            cursor="hand2" if clickable_profile else "arrow",
         )
         av.pack(side="left", padx=(0, 10))
 
@@ -1241,14 +1597,14 @@ class Module08View(ttk.Frame):
         meta.pack(side="left", fill="x", expand=True)
         name_lbl = ctk.CTkLabel(
             meta,
-            text=author_name,
+            text=f"{author_name} (Bạn)" if is_mine else author_name,
             font=ui_font(13, "bold"),
             text_color=PALETTE["text_main"],
             anchor="w",
-            cursor="hand2" if author_id else "arrow",
+            cursor="hand2" if clickable_profile else "arrow",
         )
         name_lbl.pack(anchor="w")
-        if author_id:
+        if clickable_profile:
             for w in (av, name_lbl):
                 w.bind("<Button-1>", lambda _e, uid=int(author_id), nm=author_name: self._open_profile(uid, nm))
 
@@ -1319,6 +1675,10 @@ class Module08View(ttk.Frame):
         act = ctk.CTkFrame(inner, fg_color="transparent")
         act.pack(fill="x")
 
+        cmt_section = None
+        cmt_list_box = None
+        cmt_entry = None
+
         if item_type == "BaiViet" and item_id:
             st = {"liked": bool(item.get("liked_by_me")), "count": int(item.get("likes_count") or 0)}
 
@@ -1337,7 +1697,9 @@ class Module08View(ttk.Frame):
             def _toggle_like(pid=item_id, state=st, btn=like_btn):
                 def on_ok(resp: dict):
                     state["liked"] = bool(resp.get("liked", not state["liked"]))
-                    if "likes_count" in resp:
+                    if "so_luot_thich" in resp:
+                        state["count"] = int(resp["so_luot_thich"])
+                    elif "likes_count" in resp:
                         state["count"] = int(resp["likes_count"])
                     else:
                         state["count"] = max(0, state["count"] + (1 if state["liked"] else -1))
@@ -1348,7 +1710,7 @@ class Module08View(ttk.Frame):
                         text_color=PALETTE["rose"] if state["liked"] else PALETTE["text_muted"],
                     )
 
-                self._request_async("POST", f"/api/m03/posts/{pid}/like", {}, on_ok)
+                self._request_async("M03", "POST_LIKE", {"post_id": pid}, on_ok)
 
             like_btn.configure(command=_toggle_like)
             like_btn.pack(side="left", padx=(0, 6))
@@ -1365,18 +1727,140 @@ class Module08View(ttk.Frame):
                 height=30,
                 width=102,
             )
-            cmt_btn.configure(
-                command=lambda pid=item_id, nm=author_name, btn=cmt_btn: _CommentsDialog(
-                    self,
-                    post_id=pid,
-                    author_name=nm,
-                    server_url_provider=self.server_url_provider,
-                    token_provider=self.token_provider,
-                    get_current_user=self._get_current_user,
-                    on_count_changed=lambda cnt, b=btn: b.configure(text=f"Bình luận · {cnt}"),
-                )
-            )
             cmt_btn.pack(side="left", padx=(0, 6))
+
+            # Inline comments area rendered directly below each BaiViet card!
+            cmt_section = ctk.CTkFrame(
+                inner,
+                fg_color=PALETTE["bg_canvas"],
+                corner_radius=10,
+                border_width=1,
+                border_color=PALETTE["border"],
+            )
+            cmt_section.pack(fill="x", pady=(8, 0))
+            cmt_inner = ctk.CTkFrame(cmt_section, fg_color="transparent")
+            cmt_inner.pack(fill="x", padx=10, pady=8)
+
+            cmt_list_box = ctk.CTkFrame(cmt_inner, fg_color="transparent")
+            cmt_list_box.pack(fill="x")
+
+            def _render_inline_comments(resp: dict, box=cmt_list_box, btn=cmt_btn, pid=item_id, owner_flag=is_mine):
+                if not box.winfo_exists():
+                    return
+                for ch in box.winfo_children():
+                    ch.destroy()
+                c_items = resp.get("items") or []
+                btn.configure(text=f"Bình luận · {len(c_items)}")
+                cur_uid = self._current_user_id()
+                for c in c_items:
+                    row = ctk.CTkFrame(
+                        box,
+                        fg_color="#FFFFFF",
+                        corner_radius=8,
+                        border_width=1,
+                        border_color=PALETTE["border"],
+                    )
+                    row.pack(fill="x", pady=(0, 5))
+                    r_in = ctk.CTkFrame(row, fg_color="transparent")
+                    r_in.pack(fill="x", padx=10, pady=6)
+                    r_top = ctk.CTkFrame(r_in, fg_color="transparent")
+                    r_top.pack(fill="x")
+                    ctk.CTkLabel(
+                        r_top,
+                        text=c.get("TenNguoiBinhLuan") or f"Thành viên #{c.get('MaNguoiDung', '')}",
+                        font=ui_font(11, "bold"),
+                        text_color=PALETTE["text_main"],
+                    ).pack(side="left")
+                    rel = format_relative_time(c.get("NgayTao"))
+                    if rel:
+                        ctk.CTkLabel(
+                            r_top,
+                            text=f"· {rel}",
+                            font=ui_font(10),
+                            text_color=PALETTE["text_light"],
+                        ).pack(side="left", padx=(6, 0))
+                    cid = c.get("MaBinhLuan")
+                    cuid = c.get("MaNguoiDung")
+                    can_del_c = (
+                        cid is not None
+                        and cur_uid is not None
+                        and (owner_flag or (cuid is not None and int(cuid) == cur_uid))
+                    )
+                    if can_del_c:
+                        ctk.CTkButton(
+                            r_top,
+                            text="Xóa",
+                            command=lambda comment_id=int(cid), p=pid, r_cb=_reload_inline: self._request_async(
+                                "M03",
+                                "COMMENT_DELETE",
+                                {"post_id": p, "comment_id": comment_id},
+                                lambda _r: r_cb(),
+                            ),
+                            fg_color="transparent",
+                            hover_color=PALETTE["danger_bg"],
+                            text_color=PALETTE["danger"],
+                            font=ui_font(10, "bold"),
+                            corner_radius=6,
+                            height=20,
+                            width=38,
+                        ).pack(side="right")
+                    ctk.CTkLabel(
+                        r_in,
+                        text=c.get("NoiDung") or "",
+                        font=ui_font(12),
+                        text_color=PALETTE["text_main"],
+                        wraplength=560,
+                        justify="left",
+                        anchor="w",
+                    ).pack(fill="x", pady=(2, 0))
+
+            def _reload_inline(pid=item_id, cb=_render_inline_comments):
+                self._request_async("M03", "COMMENT_LIST", {"post_id": pid}, cb, retries=2)
+
+            c_comp = ctk.CTkFrame(cmt_inner, fg_color="transparent")
+            c_comp.pack(fill="x", pady=(2, 0))
+            c_var = tk.StringVar()
+            cmt_entry = ctk.CTkEntry(
+                c_comp,
+                textvariable=c_var,
+                placeholder_text="Viết bình luận...",
+                height=32,
+                corner_radius=16,
+                fg_color="#FFFFFF",
+                border_color=PALETTE["border"],
+                text_color=PALETTE["text_main"],
+                font=ui_font(12),
+            )
+            cmt_entry.pack(side="left", fill="x", expand=True, padx=(0, 6))
+
+            def _send_inline(pid=item_id, var=c_var, r_cb=_reload_inline):
+                txt = var.get().strip()
+                if not txt:
+                    return
+
+                def on_sent(_resp):
+                    var.set("")
+                    r_cb()
+
+                self._request_async("M03", "COMMENT_CREATE", {"post_id": pid, "noi_dung": txt}, on_sent)
+
+            cmt_entry.bind("<Return>", lambda _e, fn=_send_inline: fn())
+            ctk.CTkButton(
+                c_comp,
+                text="Gửi",
+                command=_send_inline,
+                fg_color=PALETTE["student_accent"],
+                hover_color=PALETTE["accent_hover"],
+                text_color="#FFFFFF",
+                font=ui_font(11, "bold"),
+                corner_radius=16,
+                height=32,
+                width=58,
+            ).pack(side="right")
+
+            cmt_btn.configure(command=lambda e=cmt_entry, r_cb=_reload_inline: (r_cb(), e.focus_set()))
+            if cmt_count > 0:
+                _reload_inline()
         elif callable(self._on_open_page):
             jump_map = {
                 "TaiLieu": ("m04", "Mở Kho tài liệu ↗"),
@@ -1398,7 +1882,7 @@ class Module08View(ttk.Frame):
                     width=136,
                 ).pack(side="left", padx=(0, 6))
 
-        if author_id:
+        if author_id and not is_mine:
             ctk.CTkButton(
                 act,
                 text="Hồ sơ",
@@ -1412,7 +1896,33 @@ class Module08View(ttk.Frame):
                 width=60,
             ).pack(side="left")
 
-        if item_id:
+        # Owner-only Edit & Delete on BaiViet; Report only on others' posts
+        if item_type == "BaiViet" and item_id and is_mine:
+            ctk.CTkButton(
+                act,
+                text="Xóa bài",
+                command=lambda pid=item_id: self._delete_own_post(pid),
+                fg_color=PALETTE["danger_bg"],
+                hover_color="#FEE2E2",
+                text_color=PALETTE["danger"],
+                font=ui_font(11, "bold"),
+                corner_radius=8,
+                height=28,
+                width=68,
+            ).pack(side="right")
+            ctk.CTkButton(
+                act,
+                text="Sửa",
+                command=lambda pid=item_id, body=content, cat=category_code: self._open_edit_post(pid, body, cat),
+                fg_color=PALETTE["bg_subtle"],
+                hover_color=PALETTE["bg_hover"],
+                text_color=PALETTE["text_main"],
+                font=ui_font(11, "bold"),
+                corner_radius=8,
+                height=28,
+                width=52,
+            ).pack(side="right", padx=(0, 6))
+        elif item_id and not is_mine:
             ctk.CTkButton(
                 act,
                 text="Báo cáo",
@@ -1447,7 +1957,9 @@ class Module08View(ttk.Frame):
 
     def _search_user_to_block(self) -> None:
         q = self.block_search_var.get().strip()
-        path = query_path("/api/m03/friends/search", q=q, limit=20)
+        payload: dict[str, object] = {"limit": 20}
+        if q:
+            payload["q"] = q
 
         def on_ok(resp: dict) -> None:
             rows = resp.get("items") or []
@@ -1459,10 +1971,12 @@ class Module08View(ttk.Frame):
                 self._on_block_pick()
                 self.status_var.set(f"Tìm thấy {len(rows)} tài khoản.")
             else:
+                self.block_pick_cb["values"] = []
                 self.block_pick_var.set("")
+                self.block_target_var.set("")
                 self.status_var.set("Không tìm thấy tài khoản phù hợp.")
 
-        self._request_async("GET", path, None, on_ok)
+        self._request_async("M03", "FRIEND_SEARCH", payload, on_ok, retries=2)
 
     def _on_block_pick(self, _event=None) -> None:
         idx = self.block_pick_cb.current()
@@ -1470,21 +1984,28 @@ class Module08View(ttk.Frame):
             self.block_target_var.set(str(self._search_users_data[idx].get("MaNguoiDung", "")))
 
     def load_privacy(self) -> None:
-        self._request_async("GET", "/api/m08/privacy", None, self._show_privacy)
+        self._request_async("M08", "PRIVACY_GET", None, lambda r: self._show_privacy(r, saved=False), retries=2)
 
     def on_session_changed(self) -> None:
         self._session_seq += 1
+        try:
+            self.btn_publish.configure(state="normal")
+        except Exception:
+            pass
         if self.token_provider().strip():
             self._refresh_rail_context()
             self._load_communities()
             self.load_privacy()
             self.refresh_feed()
+            self.refresh_my_posts()
             self.load_blocks()
         else:
             self._communities = []
             self._feed_items = []
+            self._my_posts_items = []
             self._search_users_data = []
             self._clear_cards()
+            self._clear_my_posts_cards()
             self.composer_text.delete("1.0", "end")
             self.comp_comm_var.set("Chọn cộng đồng")
             self.category_var.set(FEED_CATEGORIES[0][1] if self._embedded_shell else "Tất cả")
@@ -1497,10 +2018,10 @@ class Module08View(ttk.Frame):
             self.privacy_vars["hienEmail"].set(PRIVACY_LABELS["CongDong"])
             self.privacy_vars["hienBaiViet"].set(PRIVACY_LABELS["CongDong"])
             self.status_var.set(
-                "Vui lòng đăng nhập để xem bảng tin." if self._embedded_shell else "Nhập Access token để kết nối API."
+                "Vui lòng đăng nhập để xem bảng tin." if self._embedded_shell else "Nhập Access token để kết nối Máy chủ TCP."
             )
 
-    def _show_privacy(self, response: dict) -> None:
+    def _show_privacy(self, response: dict, *, saved: bool = False) -> None:
         settings = response.get("settings", {})
         if not isinstance(settings, dict):
             self.status_var.set("Cài đặt quyền riêng tư không hợp lệ.")
@@ -1511,17 +2032,18 @@ class Module08View(ttk.Frame):
                 variable.set(PRIVACY_LABELS[value])
             elif value in PRIVACY_CODE_BY_LABEL:
                 variable.set(value)
-        self.status_var.set("Đã lưu cài đặt quyền riêng tư.")
+        if saved:
+            self.status_var.set("Đã lưu cài đặt quyền riêng tư.")
 
     def save_privacy(self) -> None:
         payload = {
             key: PRIVACY_CODE_BY_LABEL.get(variable.get(), variable.get())
             for key, variable in self.privacy_vars.items()
         }
-        self._request_async("PUT", "/api/m08/privacy", payload, self._show_privacy)
+        self._request_async("M08", "PRIVACY_UPDATE", payload, lambda r: self._show_privacy(r, saved=True))
 
     def load_blocks(self) -> None:
-        self._request_async("GET", "/api/m08/blocks", None, self._show_blocks)
+        self._request_async("M08", "BLOCK_LIST", None, self._show_blocks, retries=2)
 
     def _show_blocks(self, response: dict) -> None:
         items = response.get("items")
@@ -1537,7 +2059,13 @@ class Module08View(ttk.Frame):
         if not target_id.isdecimal() or int(target_id) < 1:
             self.status_var.set("Hãy chọn tài khoản hoặc nhập mã số hợp lệ.")
             return
-        self._request_async("POST", f"/api/m08/block/{path_segment(target_id)}", {}, self._block_updated)
+        if not messagebox.askyesno(
+            "Xác nhận chặn tài khoản",
+            f"Bạn có chắc muốn chặn tài khoản #{target_id}?\nQuan hệ bạn bè (nếu có) sẽ bị hủy và hai bên sẽ không thấy bài viết của nhau.",
+            parent=self.winfo_toplevel(),
+        ):
+            return
+        self._request_async("M08", "BLOCK_ADD", {"target_id": int(target_id)}, self._block_updated)
 
     def unblock_selected(self) -> None:
         selected = self.blocks_tree.selection()
@@ -1545,7 +2073,7 @@ class Module08View(ttk.Frame):
             self.status_var.set("Chọn tài khoản trong danh sách để gỡ chặn.")
             return
         target_id = self.blocks_tree.item(selected[0], "values")[0]
-        self._request_async("DELETE", f"/api/m08/block/{path_segment(target_id)}", None, self._block_updated)
+        self._request_async("M08", "BLOCK_REMOVE", {"target_id": int(target_id)}, self._block_updated)
 
     def _block_updated(self, _response: dict) -> None:
         self.block_target_var.set("")

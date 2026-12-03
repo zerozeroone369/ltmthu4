@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 from datetime import UTC, datetime
+import json
+import os
+from pathlib import Path
 import sys
 import threading
 import tkinter as tk
@@ -10,8 +13,10 @@ from typing import Callable
 
 import customtkinter as ctk
 
-from client_updater import APP_VERSION, UpdateInfo, apply_update
-from src.Modules.M01_Auth_TaiKhoan__TuAnh.Views.http_helper import http_json, run_async_tk
+from src.Shared.tcp_protocol import DEFAULT_TCP_PORT, detect_lan_ip, parse_server_addr
+from src.Shared.tcp_view_client import run_async_tk, tcp_command
+
+APP_VERSION = "2.0.0-TCP"
 
 UI_FONT = (
     "Helvetica Neue"
@@ -72,6 +77,171 @@ _COMMUNITY_LEVELS = (
     ("KhoaHoc", "Khóa học"),
     ("Lop", "Lớp sinh hoạt"),
 )
+
+
+_SESSION_FILE = Path(__file__).resolve().parent / ".studentlife_session.json"
+
+
+def save_local_session(
+    *,
+    access_token: str,
+    portal_mode: str,
+    server_url: str,
+    email: str = "",
+    session_path: Path | None = None,
+) -> None:
+    """Persist Remember Me login token locally with owner-only file permissions."""
+    if not access_token:
+        return
+    path = session_path or _SESSION_FILE
+    payload = {
+        "access_token": access_token,
+        "portal_mode": portal_mode,
+        "server_url": server_url.strip().rstrip("/"),
+        "email": email.strip(),
+        "saved_at": datetime.now(UTC).isoformat(),
+    }
+    try:
+        path.write_text(json.dumps(payload, ensure_ascii=False, indent=2), encoding="utf-8")
+        if os.name == "posix":
+            os.chmod(path, 0o600)
+    except OSError:
+        pass
+
+
+def load_local_session(session_path: Path | None = None) -> dict | None:
+    """Load saved local session if present and valid."""
+    path = session_path or _SESSION_FILE
+    if not path.is_file():
+        return None
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and data.get("access_token"):
+            return data
+    except (OSError, ValueError):
+        pass
+    return None
+
+
+def clear_local_session(session_path: Path | None = None) -> None:
+    """Delete saved local session file cleanly on logout or expiry."""
+    path = session_path or _SESSION_FILE
+    try:
+        if path.exists():
+            path.unlink()
+    except OSError:
+        pass
+
+
+class ToastBanner(ctk.CTkFrame):
+    """Non-blocking floating notification card positioned at bottom-right of the window."""
+
+    def __init__(self, parent):
+        super().__init__(
+            parent,
+            fg_color=PALETTE["admin_sidebar"],
+            corner_radius=12,
+            border_width=1,
+            border_color="#334155",
+            width=344,
+        )
+        self._after_id: str | None = None
+        self._on_click: Callable[[], None] | None = None
+
+        self._accent_bar = ctk.CTkFrame(self, fg_color=PALETTE["admin_accent"], width=4, corner_radius=2)
+        self._accent_bar.pack(side="left", fill="y", padx=(8, 10), pady=10)
+
+        body = ctk.CTkFrame(self, fg_color="transparent")
+        body.pack(side="left", fill="both", expand=True, pady=10)
+
+        self._title_lbl = ctk.CTkLabel(
+            body,
+            text="",
+            font=ui_font(12, "bold"),
+            text_color="#F8FAFC",
+            anchor="w",
+        )
+        self._title_lbl.pack(fill="x")
+        self._msg_lbl = ctk.CTkLabel(
+            body,
+            text="",
+            font=ui_font(11),
+            text_color="#CBD5E1",
+            wraplength=256,
+            justify="left",
+            anchor="w",
+        )
+        self._msg_lbl.pack(fill="x", pady=(2, 0))
+
+        close_btn = ctk.CTkButton(
+            self,
+            text="×",
+            command=self.hide_toast,
+            fg_color="transparent",
+            hover_color="#334155",
+            text_color="#94A3B8",
+            font=ui_font(14, "bold"),
+            width=26,
+            height=26,
+            corner_radius=6,
+        )
+        close_btn.pack(side="right", anchor="n", padx=(4, 8), pady=8)
+
+        for w in (self, body, self._title_lbl, self._msg_lbl):
+            w.bind("<Button-1>", self._handle_click)
+
+    def show_toast(
+        self,
+        title: str,
+        message: str,
+        *,
+        accent: str | None = None,
+        duration_ms: int = 4500,
+        on_click: Callable[[], None] | None = None,
+    ) -> None:
+        if self._after_id:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        self._on_click = on_click
+        self._accent_bar.configure(fg_color=accent or PALETTE["admin_accent"])
+        self._title_lbl.configure(text=title)
+        self._msg_lbl.configure(text=message)
+        cursor = "hand2" if callable(on_click) else "arrow"
+        self.configure(cursor=cursor)
+        self.place(relx=1.0, rely=1.0, anchor="se", x=-20, y=-20)
+        self.lift()
+        self._after_id = self.after(duration_ms, self.hide_toast)
+
+    def _handle_click(self, _event=None) -> None:
+        cb = self._on_click
+        self.hide_toast()
+        if callable(cb):
+            cb()
+
+    def hide_toast(self) -> None:
+        if self._after_id:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        try:
+            if self.winfo_exists():
+                self.place_forget()
+        except tk.TclError:
+            pass
+
+    def destroy(self) -> None:
+        if self._after_id:
+            try:
+                self.after_cancel(self._after_id)
+            except tk.TclError:
+                pass
+            self._after_id = None
+        super().destroy()
 
 
 def ui_font(size: int = 13, weight: str = "normal") -> ctk.CTkFont:
@@ -144,10 +314,58 @@ def release_tk_variables(widget: tk.Misc) -> None:
                             pass
 
 
+def style_tk_text(widget: tk.Text, *, readonly: bool = False) -> tk.Text:
+    """Apply clean light theme styling to a raw tk.Text so macOS Dark Mode never renders a black box."""
+    bg = PALETTE["bg_subtle"] if readonly else "#FFFFFF"
+    widget.configure(
+        bg=bg,
+        fg=PALETTE["text_main"],
+        insertbackground=PALETTE["text_main"],
+        selectbackground=PALETTE["student_soft"],
+        selectforeground=PALETTE["student_text"],
+        font=(UI_FONT, 11),
+        relief="flat",
+        borderwidth=0,
+        highlightthickness=1,
+        highlightbackground=PALETTE["border"],
+        highlightcolor=PALETTE["student_accent"],
+        padx=10,
+        pady=8,
+    )
+    return widget
+
+
 def apply_social_theme(root: tk.Misc) -> None:
     """Configure clean Apple/Notion-inspired light appearance for both CTk and mounted ttk views."""
     ctk.set_appearance_mode("light")
     ctk.set_default_color_theme("blue")
+
+    # Prevent macOS Dark Mode from rendering raw tk.Text / tk.Listbox as pitch-black terminal boxes
+    for pattern, value in (
+        ("*Text.background", "#FFFFFF"),
+        ("*Text.foreground", PALETTE["text_main"]),
+        ("*Text.insertBackground", PALETTE["text_main"]),
+        ("*Text.selectBackground", PALETTE["student_soft"]),
+        ("*Text.selectForeground", PALETTE["student_text"]),
+        ("*Text.highlightThickness", 1),
+        ("*Text.highlightBackground", PALETTE["border"]),
+        ("*Text.highlightColor", PALETTE["student_accent"]),
+        ("*Text.relief", "flat"),
+        ("*Text.font", f"{{{UI_FONT}}} 11"),
+        ("*Listbox.background", "#FFFFFF"),
+        ("*Listbox.foreground", PALETTE["text_main"]),
+        ("*Listbox.selectBackground", PALETTE["student_soft"]),
+        ("*Listbox.selectForeground", PALETTE["student_text"]),
+        ("*Listbox.highlightThickness", 1),
+        ("*Listbox.highlightBackground", PALETTE["border"]),
+        ("*Listbox.highlightColor", PALETTE["student_accent"]),
+        ("*Listbox.relief", "flat"),
+        ("*Listbox.font", f"{{{UI_FONT}}} 11"),
+    ):
+        try:
+            root.option_add(pattern, value)
+        except tk.TclError:
+            pass
 
     style = ttk.Style(root)
     if "clam" in style.theme_names():
@@ -412,20 +630,23 @@ class ServerSettingsDialog(ctk.CTkToplevel):
 
         ctk.CTkLabel(
             body,
-            text="Kết nối máy chủ API",
+            text="Kết nối Máy chủ Standalone TCP",
             font=ui_font(16, "bold"),
             text_color=PALETTE["text_main"],
         ).pack(anchor="w")
         ctk.CTkLabel(
             body,
-            text="Chọn máy chủ Cloud Render mặc định hoặc Server chạy cục bộ trên máy.",
+            text="Nhập địa chỉ IP:Cổng của Máy chủ TCP (server_app.py) — không sử dụng giao thức Web (HTTP/HTTPS).",
             font=ui_font(12),
             text_color=PALETTE["text_muted"],
+            wraplength=420,
+            justify="left",
         ).pack(anchor="w", pady=(2, 14))
 
         ctk.CTkEntry(
             body,
             textvariable=self._draft_var,
+            placeholder_text="127.0.0.1:9000",
             width=400,
             height=38,
             corner_radius=9,
@@ -435,26 +656,27 @@ class ServerSettingsDialog(ctk.CTkToplevel):
             font=ui_font(13),
         ).pack(fill="x", pady=(0, 10))
 
+        lan_addr = f"{detect_lan_ip()}:{DEFAULT_TCP_PORT}"
         presets = ctk.CTkFrame(body, fg_color="transparent")
         presets.pack(fill="x", pady=(0, 12))
         ctk.CTkButton(
             presets,
-            text="Cloud Render",
-            command=lambda: self._draft_var.set("https://ltmthu4.onrender.com"),
-            fg_color=PALETTE["bg_subtle"],
+            text=f"Máy cục bộ (127.0.0.1:{DEFAULT_TCP_PORT})",
+            command=lambda: self._draft_var.set(f"127.0.0.1:{DEFAULT_TCP_PORT}"),
+            fg_color=PALETTE["student_soft"],
             hover_color=PALETTE["bg_hover"],
-            text_color=PALETTE["text_main"],
+            text_color=PALETTE["student_text"],
             border_width=1,
-            border_color=PALETTE["border"],
+            border_color=PALETTE["student_accent"],
             corner_radius=8,
             height=32,
-            width=120,
+            width=190,
             font=ui_font(12, "bold"),
         ).pack(side="left")
         ctk.CTkButton(
             presets,
-            text="Localhost (8000)",
-            command=lambda: self._draft_var.set("http://127.0.0.1:8000"),
+            text=f"IP LAN ({lan_addr})",
+            command=lambda a=lan_addr: self._draft_var.set(a),
             fg_color=PALETTE["bg_subtle"],
             hover_color=PALETTE["bg_hover"],
             text_color=PALETTE["text_main"],
@@ -462,39 +684,23 @@ class ServerSettingsDialog(ctk.CTkToplevel):
             border_color=PALETTE["border"],
             corner_radius=8,
             height=32,
-            width=130,
+            width=170,
             font=ui_font(12, "bold"),
         ).pack(side="left", padx=8)
 
-        self.result_lbl = ctk.CTkLabel(body, text="", font=ui_font(12), text_color=PALETTE["success"])
+        self.result_lbl = ctk.CTkLabel(body, text="", font=ui_font(12), text_color=PALETTE["success"], wraplength=410, justify="left")
         self.result_lbl.pack(anchor="w", pady=(0, 10))
 
-        # Quiet app version + manual update trigger row
         ver_row = ctk.CTkFrame(body, fg_color=PALETTE["bg_subtle"], corner_radius=9)
         ver_row.pack(fill="x", pady=(0, 14))
         vr_in = ctk.CTkFrame(ver_row, fg_color="transparent")
         vr_in.pack(fill="x", padx=12, pady=8)
         ctk.CTkLabel(
             vr_in,
-            text=f"Phiên bản ứng dụng: v{APP_VERSION}",
+            text=f"StudentLife v{APP_VERSION} • Giao thức: TCP Socket (AF_INET, SOCK_STREAM)",
             font=ui_font(11, "bold"),
             text_color=PALETTE["text_muted"],
         ).pack(side="left")
-        if callable(self._on_check_update):
-            ctk.CTkButton(
-                vr_in,
-                text="Kiểm tra cập nhật",
-                command=self._trigger_update_check,
-                fg_color="#FFFFFF",
-                hover_color=PALETTE["bg_hover"],
-                text_color=PALETTE["accent"],
-                border_width=1,
-                border_color=PALETTE["border"],
-                font=ui_font(11, "bold"),
-                corner_radius=7,
-                height=26,
-                width=124,
-            ).pack(side="right")
 
         actions = ctk.CTkFrame(body, fg_color="transparent")
         actions.pack(fill="x")
@@ -534,9 +740,16 @@ class ServerSettingsDialog(ctk.CTkToplevel):
     def _save_and_test(self) -> None:
         cleaned = self._draft_var.get().strip().rstrip("/")
         if cleaned:
-            self._target_var.set(cleaned)
+            try:
+                host, port = parse_server_addr(cleaned)
+                normalized = f"{host}:{port}"
+            except ValueError as exc:
+                self.result_lbl.configure(text=str(exc), text_color=PALETTE["danger"])
+                return
+            self._target_var.set(normalized)
+            self._draft_var.set(normalized)
         self._on_check()
-        self.result_lbl.configure(text=f"Đã lưu: {self._target_var.get()}")
+        self.result_lbl.configure(text=f"Đã lưu địa chỉ TCP: {self._target_var.get()}", text_color=PALETTE["success"])
 
 
 class UpdateDialog(ctk.CTkToplevel):
@@ -858,10 +1071,16 @@ class ReportViolationDialog(ctk.CTkToplevel):
             self.status_lbl.configure(text="Vui lòng đăng nhập trước khi gửi báo cáo.", text_color=PALETTE["danger"])
             return
         reason = self.reason_var.get().strip()
-        if not reason:
-            self.status_lbl.configure(text="Vui lòng chọn hoặc nhập lý do báo cáo.", text_color=PALETTE["danger"])
+        if len(reason) < 3:
+            self.status_lbl.configure(text="Vui lòng chọn hoặc nhập lý do báo cáo (tối thiểu 3 ký tự).", text_color=PALETTE["danger"])
+            return
+        if len(reason) > 100:
+            self.status_lbl.configure(text="Lý do báo cáo tối đa 100 ký tự.", text_color=PALETTE["danger"])
             return
         detail = self.detail_txt.get("1.0", "end").strip() or None
+        if detail and len(detail) > 1000:
+            self.status_lbl.configure(text="Chi tiết bổ sung tối đa 1000 ký tự.", text_color=PALETTE["danger"])
+            return
         base = self._get_server_url()
         self.submit_btn.configure(state="disabled")
         self.status_lbl.configure(text="Đang gửi báo cáo...", text_color=PALETTE["text_muted"])
@@ -878,7 +1097,7 @@ class ReportViolationDialog(ctk.CTkToplevel):
                 self.destroy()
             else:
                 self.status_lbl.configure(
-                    text=data.get("detail", f"Gửi báo cáo thất bại (HTTP {status})."),
+                    text=data.get("detail", f"Gửi báo cáo thất bại (mã {status})."),
                     text_color=PALETTE["danger"],
                 )
 
@@ -888,7 +1107,7 @@ class ReportViolationDialog(ctk.CTkToplevel):
             "ly_do": reason,
             "chi_tiet": detail,
         }
-        run_async_tk(self, lambda: http_json(f"{base}/api/m10/reports", "POST", payload, token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M10", "REPORT_CREATE", payload, token=tok), on_done)
 
 
 class _AuthCascadePicker(ctk.CTkFrame):
@@ -906,12 +1125,26 @@ class _AuthCascadePicker(ctk.CTkFrame):
         inner = ctk.CTkFrame(self, fg_color="transparent")
         inner.pack(fill="x", padx=12, pady=10)
 
+        hdr_row = ctk.CTkFrame(inner, fg_color="transparent")
+        hdr_row.grid(row=0, column=0, columnspan=4, sticky="ew", pady=(0, 6))
         ctk.CTkLabel(
-            inner,
+            hdr_row,
             text="Cộng đồng học tập (Trường → Lớp)",
             font=ui_font(12, "bold"),
             text_color=PALETTE["text_muted"],
-        ).grid(row=0, column=0, columnspan=4, sticky="w", pady=(0, 6))
+        ).pack(side="left")
+        ctk.CTkButton(
+            hdr_row,
+            text="Tải lại lớp",
+            command=self.load_roots,
+            fg_color="transparent",
+            hover_color=PALETTE["bg_hover"],
+            text_color=PALETTE["student_accent"],
+            font=ui_font(11, "bold"),
+            corner_radius=6,
+            height=22,
+            width=72,
+        ).pack(side="right")
 
         for idx, (_code, label) in enumerate(_COMMUNITY_LEVELS):
             r = 1 + (idx // 2)
@@ -947,13 +1180,20 @@ class _AuthCascadePicker(ctk.CTkFrame):
 
         inner.grid_columnconfigure(1, weight=1)
         inner.grid_columnconfigure(3, weight=1)
+        self._req_seq = 0
+        self._loaded_ok = False
 
     def destroy(self) -> None:
         release_tk_variables(self)
         super().destroy()
 
+    def is_loaded(self) -> bool:
+        return self._loaded_ok
+
     def load_roots(self) -> None:
-        self._fetch_children(0, None)
+        self._loaded_ok = False
+        self._req_seq += 1
+        self._fetch_children(0, None, self._req_seq)
 
     def selected_lop_id(self) -> int | None:
         idx = len(_COMMUNITY_LEVELS) - 1
@@ -978,8 +1218,9 @@ class _AuthCascadePicker(ctk.CTkFrame):
         if level_idx + 1 >= len(_COMMUNITY_LEVELS):
             return
         if 0 <= sel < len(rows):
+            self._req_seq += 1
             parent_id = int(rows[sel]["MaCongDong"])
-            self._fetch_children(level_idx + 1, parent_id)
+            self._fetch_children(level_idx + 1, parent_id, self._req_seq)
 
     @staticmethod
     def _format_item(it: dict) -> str:
@@ -987,29 +1228,33 @@ class _AuthCascadePicker(ctk.CTkFrame):
         code = it.get("KyHieu") or ""
         return f"{name} ({code})" if code else name
 
-    def _fetch_children(self, level_idx: int, parent_id: int | None) -> None:
+    def _fetch_children(self, level_idx: int, parent_id: int | None, req_seq: int) -> None:
         base = self._get_server_url()
 
         def worker():
-            url = (
-                f"{base}/api/m02/communities/roots"
-                if parent_id is None
-                else f"{base}/api/m02/communities/{parent_id}/children"
-            )
-            status, data = http_json(url)
+            if parent_id is None:
+                status, data = tcp_command(base, "M02", "COMMUNITIES_ROOTS", retries=2)
+            else:
+                status, data = tcp_command(base, "M02", "COMMUNITIES_CHILDREN", {"parent_id": parent_id}, retries=2)
             if status == 404 or "items" not in data:
-                q = "" if parent_id is None else f"?parent_id={parent_id}"
-                status, data = http_json(f"{base}/api/m01/communities/children{q}")
+                payload = {} if parent_id is None else {"parent_id": parent_id}
+                status, data = tcp_command(base, "M01", "COMMUNITIES_CHILDREN", payload, retries=2)
             return status, data
 
         def on_done(res):
-            if not self.winfo_exists():
+            if not self.winfo_exists() or req_seq != self._req_seq:
                 return
             status, data = res
             if status != 200:
-                self._on_error(data.get("detail", f"Không tải được danh sách lớp (HTTP {status})."))
+                if level_idx == 0:
+                    self._loaded_ok = False
+                    self._combos[0].configure(values=["Lỗi tải — bấm Tải lại lớp"])
+                    self._vars[0].set("Lỗi tải — bấm Tải lại lớp")
+                self._on_error(data.get("detail", f"Không tải được danh sách lớp (mã {status})."))
                 return
             rows = data.get("items", [])
+            if level_idx == 0 and rows:
+                self._loaded_ok = True
             self._items[level_idx] = rows
             labels = [self._format_item(it) for it in rows]
             if rows:
@@ -1017,7 +1262,7 @@ class _AuthCascadePicker(ctk.CTkFrame):
                 self._vars[level_idx].set(labels[0])
                 self._selected_idx[level_idx] = 0
                 if level_idx + 1 < len(_COMMUNITY_LEVELS):
-                    self._fetch_children(level_idx + 1, int(rows[0]["MaCongDong"]))
+                    self._fetch_children(level_idx + 1, int(rows[0]["MaCongDong"]), req_seq)
             else:
                 self._combos[level_idx].configure(values=["Không có dữ liệu"])
                 self._vars[level_idx].set("Không có dữ liệu")
@@ -1185,14 +1430,19 @@ class AuthGateFrame(ctk.CTkFrame):
         )
         self.settings_link.pack(side="right")
 
-        # RIGHT: Clean Spacious Auth Canvas
-        right = ctk.CTkFrame(self, fg_color=PALETTE["bg_app"], corner_radius=0)
+        # RIGHT: Clean Spacious Scrollable Auth Canvas (never clips Register at 1000x660)
+        right = ctk.CTkScrollableFrame(
+            self,
+            fg_color=PALETTE["bg_app"],
+            corner_radius=0,
+            scrollbar_button_color=PALETTE["border_strong"],
+            scrollbar_button_hover_color=PALETTE["text_light"],
+        )
         right.grid(row=0, column=1, sticky="nsew")
-        right.grid_rowconfigure(0, weight=1)
         right.grid_columnconfigure(0, weight=1)
 
-        self.card = ctk.CTkFrame(right, fg_color="transparent", width=440)
-        self.card.grid(row=0, column=0, padx=44, pady=24, sticky="ew")
+        self.card = ctk.CTkFrame(right, fg_color="transparent", width=460)
+        self.card.pack(anchor="center", fill="x", padx=44, pady=24)
         self.card.grid_columnconfigure(0, weight=1)
 
         # Center wrapper constraining max width to 460px for crisp readability
@@ -1316,6 +1566,7 @@ class AuthGateFrame(ctk.CTkFrame):
         self.sv_email = tk.StringVar()
         self.sv_pw = tk.StringVar()
         self.sv_show = tk.BooleanVar(value=False)
+        self.sv_remember = tk.BooleanVar(value=True)
 
         ctk.CTkLabel(self.f_sv_login, text="Email sinh viên", font=ui_font(12, "bold"), text_color=PALETTE["text_main"]).pack(
             anchor="w", pady=(0, 5)
@@ -1349,6 +1600,20 @@ class AuthGateFrame(ctk.CTkFrame):
             checkbox_height=18,
             corner_radius=5,
         ).pack(side="left")
+
+        ctk.CTkCheckBox(
+            opt_row,
+            text="Ghi nhớ đăng nhập",
+            variable=self.sv_remember,
+            font=ui_font(12),
+            text_color=PALETTE["text_muted"],
+            fg_color=PALETTE["student_accent"],
+            hover_color=PALETTE["accent_hover"],
+            border_color=PALETTE["border_strong"],
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=5,
+        ).pack(side="left", padx=(14, 0))
 
         ctk.CTkButton(
             opt_row,
@@ -1540,6 +1805,7 @@ class AuthGateFrame(ctk.CTkFrame):
         self.adm_email = tk.StringVar()
         self.adm_pw = tk.StringVar()
         self.adm_show = tk.BooleanVar(value=False)
+        self.adm_remember = tk.BooleanVar(value=True)
 
         notice = ctk.CTkFrame(
             self.f_admin_login,
@@ -1574,8 +1840,10 @@ class AuthGateFrame(ctk.CTkFrame):
         self.adm_pw_entry.pack(fill="x", pady=(0, 10))
         self.adm_pw_entry.bind("<Return>", lambda _e: self._submit_login("admin"))
 
+        adm_opt = ctk.CTkFrame(self.f_admin_login, fg_color="transparent")
+        adm_opt.pack(fill="x", pady=(0, 18))
         ctk.CTkCheckBox(
-            self.f_admin_login,
+            adm_opt,
             text="Hiện mật khẩu",
             variable=self.adm_show,
             command=lambda: self.adm_pw_entry.configure(show="" if self.adm_show.get() else "•"),
@@ -1587,7 +1855,20 @@ class AuthGateFrame(ctk.CTkFrame):
             checkbox_width=18,
             checkbox_height=18,
             corner_radius=5,
-        ).pack(anchor="w", pady=(0, 18))
+        ).pack(side="left")
+        ctk.CTkCheckBox(
+            adm_opt,
+            text="Ghi nhớ đăng nhập",
+            variable=self.adm_remember,
+            font=ui_font(12),
+            text_color=PALETTE["text_muted"],
+            fg_color=PALETTE["admin_accent"],
+            hover_color=PALETTE["admin_accent_hover"],
+            border_color=PALETTE["border_strong"],
+            checkbox_width=18,
+            checkbox_height=18,
+            corner_radius=5,
+        ).pack(side="left", padx=(16, 0))
 
         ctk.CTkButton(
             self.f_admin_login,
@@ -1623,7 +1904,7 @@ class AuthGateFrame(ctk.CTkFrame):
                 text_color=PALETTE["admin_text_muted"] if is_admin else PALETTE["text_muted"],
             )
 
-    def show_update_available(self, info: UpdateInfo | None) -> None:
+    def show_update_available(self, info: object | None) -> None:
         """Show or hide the update banner above the portal switcher."""
         if info and info.has_update:
             tag = f"v{info.remote_version}"
@@ -1740,12 +2021,13 @@ class AuthGateFrame(ctk.CTkFrame):
             self.fp_new_pw,
         ):
             var.set("")
+        self.sv_show.set(False)
+        self.sv_pw_entry.configure(show="•")
         self.set_feedback("")
 
     def reload_communities_on_server_change(self) -> None:
         self._cascade_loaded = False
         if self._portal_mode == "student" and self._student_submode == "register":
-            self._cascade_loaded = True
             self.reg_cascade.load_roots()
 
     def _hide_all_forms(self) -> None:
@@ -1774,8 +2056,7 @@ class AuthGateFrame(ctk.CTkFrame):
             self.card_title.configure(text="Tạo tài khoản")
             self.card_subtitle.configure(text="Đăng ký theo đúng Lớp và Khoa của bạn để tham gia cộng đồng.")
             self.f_sv_reg.pack(fill="both", expand=True)
-            if not self._cascade_loaded:
-                self._cascade_loaded = True
+            if not self.reg_cascade.is_loaded():
                 self.reg_cascade.load_roots()
         elif submode == "forgot":
             self.card_title.configure(text="Khôi phục mật khẩu")
@@ -1799,7 +2080,7 @@ class AuthGateFrame(ctk.CTkFrame):
         def on_done(res):
             status, data = res
             if status != 200 or not data.get("access_token"):
-                self.set_feedback(data.get("detail", f"Đăng nhập thất bại (HTTP {status})."), is_error=True)
+                self.set_feedback(data.get("detail", f"Đăng nhập thất bại (mã {status})."), is_error=True)
                 return
 
             user = data.get("user") or {}
@@ -1807,7 +2088,7 @@ class AuthGateFrame(ctk.CTkFrame):
             if portal_mode == "admin" and role != "QuanTriVien":
                 tok = data["access_token"]
                 threading.Thread(
-                    target=lambda: http_json(f"{base}/api/m01/auth/logout", "POST", {}, token=tok),
+                    target=lambda: tcp_command(base, "M01", "AUTH_LOGOUT", {}, token=tok),
                     daemon=True,
                 ).start()
                 self.set_feedback(
@@ -1816,26 +2097,48 @@ class AuthGateFrame(ctk.CTkFrame):
                 )
                 return
 
+            remember = bool(self.adm_remember.get() if portal_mode == "admin" else self.sv_remember.get())
+            if remember:
+                save_local_session(
+                    access_token=data["access_token"],
+                    portal_mode=portal_mode,
+                    server_url=base,
+                    email=email,
+                )
+            else:
+                clear_local_session()
+
             self.sv_pw.set("")
             self.adm_pw.set("")
             self.set_feedback("")
             self._on_authenticated(data, portal_mode)
 
-        run_async_tk(self, lambda: http_json(f"{base}/api/m01/auth/login", "POST", {"email": email, "password": pw}), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M01", "AUTH_LOGIN", {"email": email, "password": pw}), on_done)
 
     def _submit_register(self) -> None:
+        ho_ten = self.reg_name.get().strip()
+        email = self.reg_email.get().strip()
         pw = self.reg_pw.get()
+        if len(ho_ten) < 2:
+            self.set_feedback("Vui lòng nhập Họ và tên (tối thiểu 2 ký tự).", is_error=True)
+            return
+        if not email or "@" not in email:
+            self.set_feedback("Vui lòng nhập địa chỉ Email hợp lệ.", is_error=True)
+            return
+        if len(pw) < 6:
+            self.set_feedback("Mật khẩu phải có ít nhất 6 ký tự.", is_error=True)
+            return
         if pw != self.reg_pw2.get():
             self.set_feedback("Mật khẩu xác nhận không khớp.", is_error=True)
             return
         lop_id = self.reg_cascade.selected_lop_id()
         if lop_id is None:
-            self.set_feedback("Vui lòng chọn đầy đủ đến cấp Lớp sinh hoạt.", is_error=True)
+            self.set_feedback("Vui lòng chọn đầy đủ đến cấp Lớp sinh hoạt (hoặc bấm Tải lại danh sách lớp).", is_error=True)
             return
 
         payload = {
-            "ho_ten": self.reg_name.get().strip(),
-            "email": self.reg_email.get().strip(),
+            "ho_ten": ho_ten,
+            "email": email,
             "password": pw,
             "ma_lop": lop_id,
             "ma_sinh_vien": self.reg_mssv.get().strip() or None,
@@ -1852,16 +2155,17 @@ class AuthGateFrame(ctk.CTkFrame):
                 self.set_feedback("")
                 self._on_authenticated(data, "student")
             else:
-                self.set_feedback(data.get("detail", f"Đăng ký thất bại (HTTP {status})."), is_error=True)
+                self.set_feedback(data.get("detail", f"Đăng ký thất bại (mã {status})."), is_error=True)
 
-        run_async_tk(self, lambda: http_json(f"{base}/api/m01/auth/register", "POST", payload), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M01", "AUTH_REGISTER", payload), on_done)
 
     def _submit_request_otp(self) -> None:
         email = self.fp_email.get().strip()
-        if not email:
-            self.set_feedback("Vui lòng nhập email đã đăng ký.", is_error=True)
+        if not email or "@" not in email:
+            self.set_feedback("Vui lòng nhập địa chỉ Email đã đăng ký.", is_error=True)
             return
         base = self._get_server_url()
+        self.set_feedback("Đang gửi mã OTP...", is_error=False)
 
         def on_done(res):
             status, data = res
@@ -1873,9 +2177,9 @@ class AuthGateFrame(ctk.CTkFrame):
                     msg += f" · Mã OTP: {demo}"
                 self.set_feedback(msg, is_error=False)
             else:
-                self.set_feedback(data.get("detail", f"Không gửi được OTP (HTTP {status})."), is_error=True)
+                self.set_feedback(data.get("detail", f"Không gửi được OTP (mã {status})."), is_error=True)
 
-        run_async_tk(self, lambda: http_json(f"{base}/api/m01/auth/forgot-otp", "POST", {"email": email}), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M01", "AUTH_FORGOT_OTP", {"email": email}), on_done)
 
     def _submit_reset_pw(self) -> None:
         email = self.fp_email.get().strip()
@@ -1884,7 +2188,14 @@ class AuthGateFrame(ctk.CTkFrame):
         if not email or not otp or not new_pw:
             self.set_feedback("Vui lòng nhập đầy đủ Email, mã OTP và Mật khẩu mới.", is_error=True)
             return
+        if len(otp) < 4:
+            self.set_feedback("Mã OTP không hợp lệ (tối thiểu 4 ký tự).", is_error=True)
+            return
+        if len(new_pw) < 6:
+            self.set_feedback("Mật khẩu mới phải có ít nhất 6 ký tự.", is_error=True)
+            return
         base = self._get_server_url()
+        self.set_feedback("Đang đặt lại mật khẩu...", is_error=False)
 
         def on_done(res):
             status, data = res
@@ -1895,11 +2206,11 @@ class AuthGateFrame(ctk.CTkFrame):
                 self.sv_email.set(email)
                 self.set_feedback(data.get("message", "Đặt lại mật khẩu thành công."), is_error=False)
             else:
-                self.set_feedback(data.get("detail", f"Đặt lại mật khẩu thất bại (HTTP {status})."), is_error=True)
+                self.set_feedback(data.get("detail", f"Đặt lại mật khẩu thất bại (mã {status})."), is_error=True)
 
         run_async_tk(
             self,
-            lambda: http_json(f"{base}/api/m01/auth/reset-pw", "POST", {"email": email, "otp": otp, "new_password": new_pw}),
+            lambda: tcp_command(base, "M01", "AUTH_RESET_PW", {"email": email, "otp": otp, "new_password": new_pw}),
             on_done,
         )
 

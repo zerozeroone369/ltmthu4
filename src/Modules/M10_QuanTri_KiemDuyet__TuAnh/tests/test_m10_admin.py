@@ -5,14 +5,12 @@ import tkinter as tk
 from datetime import UTC, datetime
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Controllers.m10_controller import router
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Models import m10_model
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Services import m10_service
 from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import Module10View
 from src.Shared.middlewares import auth_middleware
+from src.Shared.tcp_test_client import TCPTestClient
 
 
 class FakeM10Repo:
@@ -199,11 +197,10 @@ def m10_env(monkeypatch):
 
     monkeypatch.setattr(auth_middleware, "fetch_active_user_auth_state", _auth_state)
 
-    app = FastAPI()
-    app.include_router(router)
     admin_tok, _ = auth_middleware.create_access_token(1, "admin1@dau.edu.vn", "QuanTriVien")
     sv_tok, _ = auth_middleware.create_access_token(2, "sv1@dau.edu.vn", "SinhVien")
-    return TestClient(app), repo, admin_tok, sv_tok
+    with TCPTestClient() as client:
+        yield client, repo, admin_tok, sv_tok
 
 
 def test_non_admin_forbidden_on_admin_endpoints(m10_env):
@@ -291,11 +288,11 @@ def test_report_submission_and_moderation_decisions(m10_env):
     assert blocked.status_code == 400
 
 
-def test_report_moderation_triggers_realtime_push_on_event_loop(m10_env, monkeypatch):
+def test_report_moderation_triggers_realtime_push_via_tcp(m10_env, monkeypatch):
     client, _, admin_tok, _ = m10_env
     pushed: list[tuple[str, str, dict]] = []
 
-    async def fake_send_notification(user_id: str, event_type: str, payload: dict):
+    def fake_send_notification(user_id: str, event_type: str, payload: dict):
         pushed.append((user_id, event_type, payload))
 
     monkeypatch.setattr(m10_service.manager, "send_notification", fake_send_notification)
@@ -357,9 +354,9 @@ def test_module10_tkinter_view_smoke():
     token_box = {"tok": ""}
     view = Module10View(
         root,
-        server_url="http://127.0.0.1:8000",
+        server_url="127.0.0.1:9000",
         get_token=lambda: token_box["tok"],
-        get_server_url=lambda: "http://127.0.0.1:8000",
+        get_server_url=lambda: "127.0.0.1:9000",
     )
     assert len(view.nb.tabs()) == 4
     assert view._m02_view is not None
@@ -406,7 +403,7 @@ def test_module10_tkinter_view_smoke():
 
 
 def test_server_default_admin_bootstrap(monkeypatch):
-    import server
+    from src.Shared import tcp_dispatcher
     from src.Modules.M01_Auth_TaiKhoan__TuAnh.Models import m01_model
     from src.Modules.M01_Auth_TaiKhoan__TuAnh.Services.m01_service import verify_password
 
@@ -415,7 +412,7 @@ def test_server_default_admin_bootstrap(monkeypatch):
     monkeypatch.delenv("BOOTSTRAP_ADMIN_EMAIL", raising=False)
     monkeypatch.delenv("BOOTSTRAP_ADMIN_PASSWORD", raising=False)
     monkeypatch.delenv("BOOTSTRAP_ADMIN_NAME", raising=False)
-    monkeypatch.setattr(server, "get_database_url", lambda: "postgresql://test/db")
+    monkeypatch.setattr(tcp_dispatcher, "get_database_url", lambda: "postgresql://test/db")
     monkeypatch.setattr(
         m01_model,
         "get_user_by_email",
@@ -424,18 +421,76 @@ def test_server_default_admin_bootstrap(monkeypatch):
     monkeypatch.setattr(m01_model, "create_user", lambda data: created.append(data) or data)
 
     # First run creates default admin
-    server._bootstrap_admin_if_configured()
+    tcp_dispatcher.bootstrap_admin_if_configured()
     assert len(created) == 1
     assert created[0]["Email"] == "admin@studentlife.edu.vn"
     assert created[0]["VaiTro"] == "QuanTriVien"
     assert verify_password("Admin@123", created[0]["MatKhauHash"])
 
     # Second run is idempotent (no duplicate)
-    server._bootstrap_admin_if_configured()
+    tcp_dispatcher.bootstrap_admin_if_configured()
     assert len(created) == 1
 
     # Disabled flag prevents creating a new custom admin
     monkeypatch.setenv("BOOTSTRAP_ADMIN_DISABLED", "1")
     monkeypatch.setenv("BOOTSTRAP_ADMIN_EMAIL", "other-admin@studentlife.edu.vn")
-    server._bootstrap_admin_if_configured()
+    tcp_dispatcher.bootstrap_admin_if_configured()
     assert len(created) == 1
+
+
+def test_m10_csv_export_utf8_bom(tmp_path):
+    import csv
+    from src.Modules.M10_QuanTri_KiemDuyet__TuAnh.Views.m10_view import (
+        export_reports_to_csv,
+        export_users_to_csv,
+    )
+
+    users_csv = tmp_path / "users.csv"
+    n_u = export_users_to_csv(
+        [
+            {
+                "MaNguoiDung": 1,
+                "HoTen": "Nguyễn Văn An",
+                "Email": "an@dau.edu.vn",
+                "MaSinhVien": "22CT111",
+                "TenLop": "Lớp D22CQCN01",
+                "VaiTro": "SinhVien",
+                "TrangThai": "HoatDong",
+            }
+        ],
+        str(users_csv),
+    )
+    assert n_u == 1
+    raw_u = users_csv.read_bytes()
+    assert raw_u.startswith(b"\xef\xbb\xbf")  # UTF-8 BOM for Vietnamese Excel
+    rows_u = list(csv.reader(users_csv.read_text(encoding="utf-8-sig").splitlines()))
+    assert rows_u[0] == ["ID", "Họ tên", "Email", "MSSV", "Lớp", "Vai trò", "Trạng thái"]
+    assert rows_u[1][1] == "Nguyễn Văn An"
+    assert rows_u[1][5] == "Sinh viên"
+    assert rows_u[1][6] == "Hoạt động"
+
+    reports_csv = tmp_path / "reports.csv"
+    n_r = export_reports_to_csv(
+        [
+            {
+                "MaBaoCao": 100,
+                "LoaiNoiDung": "BaiViet",
+                "IdNoiDung": 10,
+                "TenNguoiBaoCao": "Trần Bình",
+                "TenChuNoiDung": "Lê Cường",
+                "LyDo": "Nội dung spam",
+                "ChiTiet": "Đăng lặp nhiều lần",
+                "TrangThai": "DaXuLy",
+                "QuyetDinh": "AnNoiDung",
+                "GhiChuXuLy": "Đã ẩn bài viết",
+                "TenAdminXuLy": "Quản trị viên",
+            }
+        ],
+        str(reports_csv),
+    )
+    assert n_r == 1
+    assert reports_csv.read_bytes().startswith(b"\xef\xbb\xbf")
+    rows_r = list(csv.reader(reports_csv.read_text(encoding="utf-8-sig").splitlines()))
+    assert rows_r[1][0] == "100"
+    assert rows_r[1][7] == "Đã xử lý"
+    assert rows_r[1][8] == "Ẩn nội dung"

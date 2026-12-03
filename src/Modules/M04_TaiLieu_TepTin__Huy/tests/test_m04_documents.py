@@ -15,14 +15,12 @@ from pathlib import Path
 from unittest.mock import patch
 
 import pytest
-from fastapi import FastAPI
-from fastapi.testclient import TestClient
 
-from src.Modules.M04_TaiLieu_TepTin__Huy.Controllers.m04_controller import router as m04_router
+from src.Modules.M04_TaiLieu_TepTin__Huy.Controllers import m04_controller
 from src.Modules.M04_TaiLieu_TepTin__Huy.Models import m04_model
 from src.Modules.M04_TaiLieu_TepTin__Huy.Services import m04_service
 from src.Modules.M04_TaiLieu_TepTin__Huy.Views.m04_view import Module04View
-from src.Shared.middlewares.auth_middleware import verify_token
+from src.Shared.tcp_test_client import TCPTestClient
 
 
 class FakeM04Repo:
@@ -164,23 +162,30 @@ def fake_repo(tmp_path, monkeypatch):
         r for r in repo.ratings if r["MaTaiLieu"] == did
     ][:limit])
 
+    def mock_delete_document(did):
+        if did in repo.documents:
+            repo.documents.pop(did, None)
+            repo.ratings = [r for r in repo.ratings if r["MaTaiLieu"] != did]
+            return True
+        return False
+
+    monkeypatch.setattr(m04_model, "delete_document", mock_delete_document)
+
     return repo
 
 
 @pytest.fixture
-def client(fake_repo):
-    app = FastAPI()
-    app.include_router(m04_router)
-
-    # Giả lập người dùng đã đăng nhập với ID 10
-    app.dependency_overrides[verify_token] = lambda: {
+def client(fake_repo, monkeypatch):
+    user = {
         "user_id": 10,
         "email": "huy@dau.edu.vn",
         "role": "SinhVien",
         "user_data": {"HoTen": "Hoàng Gia Huy"},
     }
+    monkeypatch.setattr(m04_controller, "verify_token", lambda _tok="": user)
+    monkeypatch.setattr(m04_controller, "optional_user", lambda _tok="": user)
 
-    with TestClient(app) as test_client:
+    with TCPTestClient() as test_client:
         yield test_client
 
 
@@ -319,6 +324,34 @@ def test_upload_invalid_community_no_orphan_and_hidden_doc_blocked(client, fake_
     assert client.post("/api/m04/documents/1/rate", json={"diem": 5}).status_code == 404
 
 
+def test_self_rating_blocked_and_owner_delete_document(client, fake_repo):
+    """Tác giả không được tự đánh giá tài liệu của mình; chỉ tác giả/Admin được xóa tài liệu."""
+    # User 10 uploads a document -> doc id 2
+    files = {"file": ("my_notes.pdf", io.BytesIO(b"%PDF-1.4 own doc"), "application/pdf")}
+    up = client.post(
+        "/api/m04/documents/upload",
+        data={"tieu_de": "Ghi chú của tôi", "ma_mon_hoc": 1, "ma_cong_dong": 1},
+        files=files,
+    )
+    assert up.status_code == 201
+    own_id = up.json()["document"]["MaTaiLieu"]
+
+    # Self-rating is blocked (400)
+    self_rate = client.post(f"/api/m04/documents/{own_id}/rate", json={"diem": 5, "nhan_xet": "Tự khen"})
+    assert self_rate.status_code == 400
+    assert "tự đánh giá" in self_rate.json()["detail"].lower()
+
+    # Non-owner (User 10) cannot delete User 1's document #1 (403)
+    del_other = client.delete("/api/m04/documents/1")
+    assert del_other.status_code == 403
+
+    # Owner (User 10) can delete own document (200)
+    del_own = client.delete(f"/api/m04/documents/{own_id}")
+    assert del_own.status_code == 200
+    assert del_own.json()["ok"] is True
+    assert own_id not in fake_repo.documents
+
+
 def test_m04_tkinter_view_smoke():
     """Smoke test giao diện Desktop Tkinter Module04View."""
     try:
@@ -326,7 +359,7 @@ def test_m04_tkinter_view_smoke():
     except tk.TclError as e:
         pytest.skip(f"No GUI display available: {e}")
     root.withdraw()
-    view = Module04View(root, server_url="http://127.0.0.1:8000")
+    view = Module04View(root, server_url="127.0.0.1:9000")
     assert view is not None
     root.update_idletasks()
     root.destroy()

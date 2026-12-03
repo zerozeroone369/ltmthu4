@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import tkinter as tk
-import urllib.parse
 from datetime import datetime, timedelta
 from tkinter import messagebox, ttk
+
+from client_ui import ReportViolationDialog
+from src.Shared.tcp_view_client import tcp_command
 
 from src.Modules.M06_NhomHoc__Bao.Views.view_helpers import (
     CAMPUS_CATEGORY_LABELS,
@@ -12,10 +14,9 @@ from src.Modules.M06_NhomHoc__Bao.Views.view_helpers import (
     ROLE_LABELS,
     QuickAuthBar,
     code_from_label,
-    format_api_error,
     format_community_label,
     format_short_dt,
-    http_json,
+    format_tcp_error,
     label_from_code,
     resolve_auth_token,
     resolve_server_url,
@@ -35,14 +36,14 @@ class Module07View(ttk.Frame):
     def __init__(
         self,
         parent,
-        server_url: str = "http://127.0.0.1:8000",
+        server_url: str = "127.0.0.1:9000",
         auth_token: str = "",
         get_token=None,
         get_server_url=None,
         embedded_shell: bool = False,
     ):
         super().__init__(parent, padding=10)
-        self.server_url = server_url or "http://127.0.0.1:8000"
+        self.server_url = server_url or "127.0.0.1:9000"
         self.auth_token = auth_token
         self._get_token_cb = get_token
         self._get_server_url_cb = get_server_url
@@ -363,15 +364,38 @@ class Module07View(ttk.Frame):
 
         pager = ttk.Frame(self.student_page)
         pager.pack(fill="x", pady=6)
-        ttk.Button(pager, text="← Trang trước", command=self._prev_page).pack(side="left")
+        self.prev_page_btn = ttk.Button(pager, text="← Trang trước", command=self._prev_page, state="disabled")
+        self.prev_page_btn.pack(side="left")
         self.page_lbl = ttk.Label(pager, text="Trang 1 (0 tin)", foreground="#334155")
         self.page_lbl.pack(side="left", padx=12)
-        ttk.Button(pager, text="Trang sau →", command=self._next_page).pack(side="left")
+        self.next_page_btn = ttk.Button(pager, text="Trang sau →", command=self._next_page, state="disabled")
+        self.next_page_btn.pack(side="left")
+        self.report_news_btn = ttk.Button(
+            pager, text="Báo cáo tin", command=self.report_selected_news, state="disabled"
+        )
+        self.report_news_btn.pack(side="right")
 
         detail_box = ttk.LabelFrame(self.student_page, text="Nội dung chi tiết", padding=6)
         detail_box.pack(fill="x")
-        self.student_detail_text = tk.Text(detail_box, height=6, wrap="word", state="disabled")
-        self.student_detail_text.pack(fill="x")
+        det_wrap = ttk.Frame(detail_box)
+        det_wrap.pack(fill="both", expand=True)
+        self.student_detail_text = tk.Text(
+            det_wrap,
+            height=9,
+            wrap="word",
+            bg="#F8FAFC",
+            fg="#0F172A",
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground="#E2E8F0",
+            padx=10,
+            pady=8,
+            state="disabled",
+        )
+        s_det_sb = ttk.Scrollbar(det_wrap, orient="vertical", command=self.student_detail_text.yview)
+        self.student_detail_text.configure(yscrollcommand=s_det_sb.set)
+        self.student_detail_text.pack(side="left", fill="both", expand=True)
+        s_det_sb.pack(side="right", fill="y")
 
     def _build_admin_page(self) -> None:
         flt = ttk.LabelFrame(self.admin_page, text="Bộ lọc & Thao tác", padding=8)
@@ -436,8 +460,25 @@ class Module07View(ttk.Frame):
 
         preview_box = ttk.LabelFrame(self.admin_page, text="Nội dung chi tiết", padding=6)
         preview_box.pack(fill="x")
-        self.admin_preview_text = tk.Text(preview_box, height=5, wrap="word", state="disabled")
-        self.admin_preview_text.pack(fill="x")
+        ap_wrap = ttk.Frame(preview_box)
+        ap_wrap.pack(fill="both", expand=True)
+        self.admin_preview_text = tk.Text(
+            ap_wrap,
+            height=7,
+            wrap="word",
+            bg="#F8FAFC",
+            fg="#0F172A",
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground="#E2E8F0",
+            padx=10,
+            pady=8,
+            state="disabled",
+        )
+        ap_sb = ttk.Scrollbar(ap_wrap, orient="vertical", command=self.admin_preview_text.yview)
+        self.admin_preview_text.configure(yscrollcommand=ap_sb.set)
+        self.admin_preview_text.pack(side="left", fill="both", expand=True)
+        ap_sb.pack(side="right", fill="y")
 
     def _on_right_click_admin(self, event) -> None:
         iid = self.admin_tree.identify_row(event.y)
@@ -502,7 +543,6 @@ class Module07View(ttk.Frame):
             return
 
         base = self._server_url()
-        url = f"{base}/api/m07/my-permissions"
 
         def on_done(res):
             status, data = res
@@ -521,9 +561,9 @@ class Module07View(ttk.Frame):
                 }
                 self._apply_permission_visibility()
                 if self._active_section == "admin":
-                    self._set_status(format_api_error(status, data, base, "Không kiểm tra được quyền M7"), True)
+                    self._set_status(format_tcp_error(status, data, base, "Không kiểm tra được quyền M7"), True)
 
-        run_async_tk(self, lambda: http_json(url, "GET", token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M07", "MY_PERMISSIONS", token=tok, retries=2), on_done)
 
     def open_create_news_dialog(self) -> tk.Toplevel:
         return self.open_news_dialog(None)
@@ -586,7 +626,20 @@ class Module07View(ttk.Frame):
         ttk.Entry(frame, textvariable=self.dlg_exp_var, width=18).grid(row=3, column=3, sticky="w", padx=(6, 0), pady=4)
 
         ttk.Label(frame, text="Nội dung (*):").grid(row=4, column=0, sticky="nw", pady=4)
-        self.dlg_body_text = tk.Text(frame, height=6, wrap="word", width=52)
+        self.dlg_body_text = tk.Text(
+            frame,
+            height=6,
+            wrap="word",
+            width=52,
+            bg="#FFFFFF",
+            fg="#0F172A",
+            insertbackground="#0F172A",
+            relief="flat",
+            highlightthickness=1,
+            highlightbackground="#CBD5E1",
+            padx=8,
+            pady=6,
+        )
         self.dlg_body_text.grid(row=4, column=1, columnspan=3, sticky="ew", padx=(6, 0), pady=4)
 
         if is_edit and edit_row is not None:
@@ -662,8 +715,9 @@ class Module07View(ttk.Frame):
         }
         base = self._server_url()
         is_edit = self._editing_news_id is not None
-        url = f"{base}/api/m07/admin/campus/{self._editing_news_id}" if is_edit else f"{base}/api/m07/admin/campus"
-        method = "PUT" if is_edit else "POST"
+        action = "ADMIN_CAMPUS_UPDATE" if is_edit else "ADMIN_CAMPUS_CREATE"
+        if is_edit:
+            payload["news_id"] = int(self._editing_news_id)
 
         def on_done(res):
             status, data = res
@@ -677,11 +731,11 @@ class Module07View(ttk.Frame):
                 self.load_student_news(reset_page=not is_edit)
                 self.load_admin_news()
             else:
-                msg = format_api_error(status, data, base, "Thao tác tin Campus thất bại")
+                msg = format_tcp_error(status, data, base, "Thao tác tin Campus thất bại")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể thực hiện", msg)
 
-        run_async_tk(self, lambda: http_json(url, method, payload, token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M07", action, payload, token=tok), on_done)
 
     def open_delegation_dialog(self) -> tk.Toplevel:
         if self._perm_dialog is not None and self._perm_dialog.winfo_exists():
@@ -768,12 +822,11 @@ class Module07View(ttk.Frame):
             self._set_status("Cần đăng nhập tài khoản Quản trị viên để phân quyền.", True)
             return
         base = self._server_url()
-        url = f"{base}/api/m07/admin/permissions"
 
         def on_done(res):
             status, data = res
             if status != 200:
-                msg = format_api_error(status, data, base, "Không tải được danh sách phân quyền")
+                msg = format_tcp_error(status, data, base, "Không tải được danh sách phân quyền")
                 self._set_status(msg, True)
                 if self.perm_selected_lbl is not None and self.perm_selected_lbl.winfo_exists():
                     self.perm_selected_lbl.config(text=msg, foreground="#dc2626")
@@ -800,7 +853,7 @@ class Module07View(ttk.Frame):
                     ),
                 )
 
-        run_async_tk(self, lambda: http_json(url, "GET", token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M07", "ADMIN_PERMISSIONS_LIST", token=tok, retries=2), on_done)
 
     def _on_select_perm_user(self, _event=None) -> None:
         if self.perm_tree is None:
@@ -835,7 +888,6 @@ class Module07View(ttk.Frame):
         uid = self._selected_perm_uid
         selected_cats = [cat for cat in _CATEGORIES if self._perm_cat_vars[cat].get()]
         base = self._server_url()
-        url = f"{base}/api/m07/admin/permissions/{uid}"
 
         def on_done(res):
             status, data = res
@@ -844,25 +896,34 @@ class Module07View(ttk.Frame):
                 self._load_delegation_users()
                 self.load_my_permissions()
             else:
-                msg = format_api_error(status, data, base, "Không lưu được phân quyền")
+                msg = format_tcp_error(status, data, base, "Không lưu được phân quyền")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể lưu phân quyền", msg)
 
-        run_async_tk(self, lambda: http_json(url, "PUT", {"categories": selected_cats}, token=tok), on_done)
+        run_async_tk(
+            self,
+            lambda: tcp_command(
+                base,
+                "M07",
+                "ADMIN_PERMISSIONS_ASSIGN",
+                {"user_id": uid, "categories": selected_cats},
+                token=tok,
+            ),
+            on_done,
+        )
 
     def load_meta(self) -> None:
         base = self._server_url()
-        url = f"{base}/api/m07/meta"
 
         def on_done(res):
             status, data = res
             if status != 200:
-                self._set_status(format_api_error(status, data, base, "Không tải được danh mục Campus"), True)
+                self._set_status(format_tcp_error(status, data, base, "Không tải được danh mục Campus"), True)
                 return
             self._communities = data.get("communities", [])
             self._populate_community_combos()
 
-        run_async_tk(self, lambda: http_json(url, "GET"), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M07", "META", retries=2), on_done)
 
     def _selected_comm_id(self, combo: ttk.Combobox, has_all: bool) -> int | None:
         idx = combo.current()
@@ -885,14 +946,12 @@ class Module07View(ttk.Frame):
         if self.s_search_var.get().strip():
             params["search"] = self.s_search_var.get().strip()
 
-        qs = urllib.parse.urlencode(params)
         base = self._server_url()
-        url = f"{base}/api/m07/campus?{qs}"
 
         def on_done(res):
             status, data = res
             if status != 200:
-                self._set_status(format_api_error(status, data, base, "Không tải được tin Campus"), True)
+                self._set_status(format_tcp_error(status, data, base, "Không tải được tin Campus"), True)
                 return
             for iid in self.student_tree.get_children():
                 self.student_tree.delete(iid)
@@ -916,9 +975,32 @@ class Module07View(ttk.Frame):
             page_no = (self._page_offset // self._page_limit) + 1
             total_pages = max(1, (self._total_student_news + self._page_limit - 1) // self._page_limit)
             self.page_lbl.config(text=f"Trang {page_no}/{total_pages} (Tổng {self._total_student_news} tin)")
+            self.prev_page_btn.configure(state="normal" if self._page_offset >= self._page_limit else "disabled")
+            self.next_page_btn.configure(
+                state="normal" if (self._page_offset + self._page_limit < self._total_student_news) else "disabled"
+            )
+            self._set_readonly_text(self.student_detail_text, "Chọn một bản tin phía trên để đọc đầy đủ nội dung.")
+            self.report_news_btn.configure(state="disabled")
             self._set_status(f"Đã tải {len(data.get('items', []))} tin Campus.", False)
 
-        run_async_tk(self, lambda: http_json(url, "GET"), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M07", "CAMPUS_LIST", params, retries=2), on_done)
+
+    def report_selected_news(self) -> None:
+        sel = self.student_tree.selection()
+        if not sel:
+            self._set_status("Vui lòng chọn một bản tin trước khi báo cáo.", True)
+            return
+        nid = int(sel[0])
+        row = self._student_news.get(nid) or {}
+        ReportViolationDialog(
+            self,
+            get_server_url=self._server_url,
+            get_token=self._token,
+            loai_noi_dung="TinTruong",
+            id_noi_dung=nid,
+            target_label=f"Tin Campus #{nid}: {row.get('TieuDe', '')}",
+            on_submitted=lambda msg: self._set_status(msg, False),
+        )
 
     def _prev_page(self) -> None:
         if self._page_offset >= self._page_limit:
@@ -950,10 +1032,14 @@ class Module07View(ttk.Frame):
     def _on_select_student_news(self, _event=None) -> None:
         sel = self.student_tree.selection()
         if not sel:
+            self.report_news_btn.configure(state="disabled")
             return
         row = self._student_news.get(int(sel[0]))
         if row:
             self._set_readonly_text(self.student_detail_text, self._format_news_preview(row))
+            self.report_news_btn.configure(state="normal")
+        else:
+            self.report_news_btn.configure(state="disabled")
 
     def load_admin_news(self) -> None:
         tok = self._token()
@@ -968,14 +1054,12 @@ class Module07View(ttk.Frame):
         cat_code = code_from_label(CAMPUS_CATEGORY_LABELS, self.a_filter_cat.get())
         if cat_code:
             params["danh_muc"] = cat_code
-        qs = urllib.parse.urlencode(params)
         base = self._server_url()
-        url = f"{base}/api/m07/admin/campus?{qs}"
 
         def on_done(res):
             status, data = res
             if status != 200:
-                msg = format_api_error(status, data, base, "Không tải được danh sách quản trị Campus")
+                msg = format_tcp_error(status, data, base, "Không tải được danh sách quản trị Campus")
                 if status == 403:
                     for iid in self.admin_tree.get_children():
                         self.admin_tree.delete(iid)
@@ -1003,7 +1087,7 @@ class Module07View(ttk.Frame):
                 )
             self._set_status(f"Đã tải {len(data.get('items', []))} tin trong mục Quản trị chuyên mục.", False)
 
-        run_async_tk(self, lambda: http_json(url, "GET", token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M07", "ADMIN_CAMPUS_LIST", params, token=tok, retries=2), on_done)
 
     def _on_select_admin_news(self, _event=None) -> None:
         sel = self.admin_tree.selection()
@@ -1037,7 +1121,6 @@ class Module07View(ttk.Frame):
         if not messagebox.askyesno("Xác nhận ẩn tin", "Ẩn bản tin Campus này khỏi bảng tin sinh viên?"):
             return
         base = self._server_url()
-        url = f"{base}/api/m07/admin/campus/{nid}"
 
         def on_done(res):
             status, data = res
@@ -1048,11 +1131,11 @@ class Module07View(ttk.Frame):
                 self.load_admin_news()
                 self.load_student_news(reset_page=False)
             else:
-                msg = format_api_error(status, data, base, "Ẩn tin thất bại")
+                msg = format_tcp_error(status, data, base, "Ẩn tin thất bại")
                 self._set_status(msg, True)
                 messagebox.showerror("Không thể ẩn tin", msg)
 
-        run_async_tk(self, lambda: http_json(url, "DELETE", token=tok), on_done)
+        run_async_tk(self, lambda: tcp_command(base, "M07", "ADMIN_CAMPUS_DELETE", {"news_id": nid}, token=tok), on_done)
 
 
 if __name__ == "__main__":

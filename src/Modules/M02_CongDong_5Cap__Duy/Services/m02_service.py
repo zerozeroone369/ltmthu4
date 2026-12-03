@@ -1,7 +1,7 @@
 """Business logic cho M2: Cây Cộng đồng 5 Cấp (Trường → Khoa → Ngành → Khóa → Lớp) (Duy)."""
 from __future__ import annotations
 
-from fastapi import HTTPException
+from src.Shared.errors import AppError
 
 from ..Models import m02_model as model
 
@@ -23,16 +23,16 @@ def _clean_optional_code(value: str | None) -> str | None:
     if not cleaned:
         return None
     if len(cleaned) > 30:
-        raise HTTPException(status_code=400, detail="Ký hiệu cộng đồng tối đa 30 ký tự.")
+        raise AppError(status_code=400, detail="Ký hiệu cộng đồng tối đa 30 ký tự.")
     return cleaned
 
 
 def _clean_name(value: str) -> str:
     cleaned = value.strip()
     if not cleaned:
-        raise HTTPException(status_code=400, detail="Tên cộng đồng không được để trống.")
+        raise AppError(status_code=400, detail="Tên cộng đồng không được để trống.")
     if len(cleaned) > 200:
-        raise HTTPException(status_code=400, detail="Tên cộng đồng tối đa 200 ký tự.")
+        raise AppError(status_code=400, detail="Tên cộng đồng tối đa 200 ký tự.")
     return cleaned
 
 
@@ -44,39 +44,39 @@ def _validate_level_and_parent(
     require_active_parent: bool = True,
 ) -> None:
     if cap_do not in EXPECTED_PARENT_LEVEL:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"CapDo không hợp lệ. Phải thuộc {list(LEVEL_ORDER)}.",
         )
     expected_parent_cap = EXPECTED_PARENT_LEVEL[cap_do]
     if expected_parent_cap is None:
         if parent_id is not None:
-            raise HTTPException(status_code=400, detail="Cấp Trường không được có đơn vị cha.")
+            raise AppError(status_code=400, detail="Cấp Trường không được có đơn vị cha.")
         return
 
     if parent_id is None:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"Cấp '{cap_do}' bắt buộc phải chọn đơn vị cha thuộc cấp '{expected_parent_cap}'.",
         )
     if self_id is not None and int(parent_id) == int(self_id):
-        raise HTTPException(status_code=400, detail="Không thể chọn chính đơn vị này làm đơn vị cha.")
+        raise AppError(status_code=400, detail="Không thể chọn chính đơn vị này làm đơn vị cha.")
 
     parent = model.get_community_by_id(parent_id)
     if not parent:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn vị cha trong cây cộng đồng.")
+        raise AppError(status_code=404, detail="Không tìm thấy đơn vị cha trong cây cộng đồng.")
     if parent["CapDo"] != expected_parent_cap:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"Cấp '{cap_do}' phải trực thuộc cấp '{expected_parent_cap}', không thể gắn dưới '{parent['CapDo']}'.",
         )
     if require_active_parent and parent["TrangThai"] != "DangHoatDong":
-        raise HTTPException(status_code=400, detail="Đơn vị cha đang tạm ngưng hoạt động.")
+        raise AppError(status_code=400, detail="Đơn vị cha đang tạm ngưng hoạt động.")
 
     if self_id is not None:
         descendants = set(model.get_descendant_ids(self_id, include_inactive=True))
         if int(parent_id) in descendants:
-            raise HTTPException(status_code=400, detail="Không thể di chuyển đơn vị vào nhánh con của chính nó.")
+            raise AppError(status_code=400, detail="Không thể di chuyển đơn vị vào nhánh con của chính nó.")
 
 
 def build_tree_hierarchy(items: list[dict]) -> list[dict]:
@@ -105,7 +105,7 @@ def list_roots(include_inactive: bool = False) -> list[dict]:
 def list_children(parent_id: int, include_inactive: bool = False) -> dict:
     parent = model.get_community_by_id(parent_id)
     if not parent:
-        raise HTTPException(status_code=404, detail="Không tìm thấy cộng đồng cha.")
+        raise AppError(status_code=404, detail="Không tìm thấy cộng đồng cha.")
     items = model.get_community_children(parent_id=parent_id, include_inactive=include_inactive)
     return {"parent": parent, "items": items}
 
@@ -113,7 +113,7 @@ def list_children(parent_id: int, include_inactive: bool = False) -> dict:
 def get_community_chain(community_id: int) -> dict:
     chain = model.get_community_chain(community_id)
     if not chain:
-        raise HTTPException(status_code=404, detail="Không tìm thấy cộng đồng trong cây 5 cấp.")
+        raise AppError(status_code=404, detail="Không tìm thấy cộng đồng trong cây 5 cấp.")
     levels = {item["CapDo"]: item for item in chain}
     return {"chain": chain, "levels": levels}
 
@@ -126,7 +126,7 @@ def get_community_tree(include_inactive: bool = False) -> dict:
 def get_community_descendants(community_id: int, include_inactive: bool = False) -> dict:
     target = model.get_community_by_id(community_id)
     if not target:
-        raise HTTPException(status_code=404, detail="Không tìm thấy cộng đồng.")
+        raise AppError(status_code=404, detail="Không tìm thấy cộng đồng.")
     ids = model.get_descendant_ids(community_id, include_inactive=include_inactive)
     return {"community": target, "descendant_ids": ids}
 
@@ -139,9 +139,9 @@ def admin_list_communities(
     search: str = "",
 ) -> dict:
     if cap_do and cap_do not in EXPECTED_PARENT_LEVEL:
-        raise HTTPException(status_code=400, detail="Cấp độ lọc không hợp lệ.")
+        raise AppError(status_code=400, detail="Cấp độ lọc không hợp lệ.")
     if trang_thai and trang_thai not in VALID_STATUSES:
-        raise HTTPException(status_code=400, detail="Trạng thái lọc không hợp lệ.")
+        raise AppError(status_code=400, detail="Trạng thái lọc không hợp lệ.")
 
     items = model.list_communities(
         cap_do=cap_do,
@@ -165,7 +165,7 @@ def admin_create_community(
     code = _clean_optional_code(ky_hieu)
 
     if nam_bat_dau is not None and (nam_bat_dau < 1950 or nam_bat_dau > 2100):
-        raise HTTPException(status_code=400, detail="Năm bắt đầu phải nằm trong khoảng 1950–2100.")
+        raise AppError(status_code=400, detail="Năm bắt đầu phải nằm trong khoảng 1950–2100.")
     if cap_do != "KhoaHoc" and nam_bat_dau is not None:
         nam_bat_dau = None
 
@@ -176,7 +176,7 @@ def admin_create_community(
     )
 
     if code and model.find_duplicate_code(code, ma_cong_dong_cha, cap_do):
-        raise HTTPException(status_code=409, detail=f"Ký hiệu '{code}' đã tồn tại trong cùng cấp và đơn vị cha.")
+        raise AppError(status_code=409, detail=f"Ký hiệu '{code}' đã tồn tại trong cùng cấp và đơn vị cha.")
 
     try:
         created = model.create_community(
@@ -190,7 +190,7 @@ def admin_create_community(
             }
         )
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"Không thể tạo cộng đồng: {exc}") from exc
+        raise AppError(status_code=400, detail=f"Không thể tạo cộng đồng: {exc}") from exc
 
     return {"ok": True, "message": f"Đã tạo {cap_do} '{name}'.", "community": created}
 
@@ -208,7 +208,7 @@ def admin_update_community(
 ) -> dict:
     existing = model.get_community_by_id(community_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
+        raise AppError(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
 
     fields: dict[str, object] = {}
     cap_do = existing["CapDo"]
@@ -229,25 +229,25 @@ def admin_update_community(
     if ky_hieu is not None:
         code = _clean_optional_code(ky_hieu)
         if code and model.find_duplicate_code(code, next_parent_id, cap_do, exclude_id=community_id):
-            raise HTTPException(status_code=409, detail=f"Ký hiệu '{code}' đã tồn tại ở đơn vị cùng cấp.")
+            raise AppError(status_code=409, detail=f"Ký hiệu '{code}' đã tồn tại ở đơn vị cùng cấp.")
         fields["KyHieu"] = code
 
     if nam_bat_dau is not None:
         if nam_bat_dau < 1950 or nam_bat_dau > 2100:
-            raise HTTPException(status_code=400, detail="Năm bắt đầu phải nằm trong khoảng 1950–2100.")
+            raise AppError(status_code=400, detail="Năm bắt đầu phải nằm trong khoảng 1950–2100.")
         fields["NamBatDau"] = nam_bat_dau if cap_do == "KhoaHoc" else None
     elif nam_bat_dau_provided:
         fields["NamBatDau"] = None
 
     if trang_thai is not None:
         if trang_thai not in VALID_STATUSES:
-            raise HTTPException(status_code=400, detail="Trạng thái phải là 'DangHoatDong' hoặc 'NgungHoatDong'.")
+            raise AppError(status_code=400, detail="Trạng thái phải là 'DangHoatDong' hoặc 'NgungHoatDong'.")
         if trang_thai == "DangHoatDong" and next_parent_id is not None:
             parent = model.get_community_by_id(int(next_parent_id))
             if not parent or parent["TrangThai"] != "DangHoatDong":
-                raise HTTPException(status_code=400, detail="Không thể kích hoạt lại khi đơn vị cha đang tạm ngưng.")
+                raise AppError(status_code=400, detail="Không thể kích hoạt lại khi đơn vị cha đang tạm ngưng.")
         if trang_thai == "NgungHoatDong" and model.count_active_children(community_id) > 0:
-            raise HTTPException(
+            raise AppError(
                 status_code=400,
                 detail="Đơn vị này vẫn còn đơn vị con đang hoạt động; hãy tạm ngưng các cấp con trước.",
             )
@@ -256,17 +256,17 @@ def admin_update_community(
     try:
         updated = model.update_community(community_id, fields)
     except ValueError as exc:
-        raise HTTPException(status_code=400, detail=f"Không thể cập nhật cộng đồng: {exc}") from exc
+        raise AppError(status_code=400, detail=f"Không thể cập nhật cộng đồng: {exc}") from exc
     return {"ok": True, "message": "Đã cập nhật đơn vị cộng đồng.", "community": updated}
 
 
 def admin_deactivate_community(community_id: int, cascade: bool = False) -> dict:
     existing = model.get_community_by_id(community_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
+        raise AppError(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
 
     if not cascade and model.count_active_children(community_id) > 0:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail="Đơn vị còn cấp con đang hoạt động. Truyền cascade=true để tạm ngưng toàn nhánh.",
         )
@@ -285,11 +285,11 @@ def admin_hard_delete_community(community_id: int) -> dict:
     """Permanently remove a CongDong unit when it has no child units and no dependent records."""
     existing = model.get_community_by_id(community_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
+        raise AppError(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
 
     child_cnt = model.count_all_children(community_id)
     if child_cnt > 0:
-        raise HTTPException(
+        raise AppError(
             status_code=400,
             detail=f"Đơn vị vẫn còn {child_cnt} đơn vị cấp con. Vui lòng xóa hết các đơn vị cấp con trước.",
         )
@@ -297,7 +297,7 @@ def admin_hard_delete_community(community_id: int) -> dict:
     linked = model.count_linked_records(community_id)
     if linked:
         summary = ", ".join(f"{cnt} {label}" for label, cnt in linked.items())
-        raise HTTPException(
+        raise AppError(
             status_code=409,
             detail=f"Không thể xóa vĩnh viễn vì đơn vị đang gắn với dữ liệu ({summary}). Hãy dùng 'Tạm ngưng' thay thế.",
         )
@@ -306,11 +306,11 @@ def admin_hard_delete_community(community_id: int) -> dict:
         deleted = model.hard_delete_community(community_id)
     except ValueError as exc:
         if "COMMUNITY_IN_USE" in str(exc):
-            raise HTTPException(
+            raise AppError(
                 status_code=409,
                 detail="Không thể xóa vĩnh viễn vì đơn vị đang được tham chiếu bởi dữ liệu khác.",
             ) from exc
-        raise HTTPException(status_code=400, detail=f"Không thể xóa đơn vị: {exc}") from exc
+        raise AppError(status_code=400, detail=f"Không thể xóa đơn vị: {exc}") from exc
 
     return {
         "ok": True,

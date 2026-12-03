@@ -9,11 +9,13 @@ import smtplib
 from datetime import UTC, datetime
 from email.message import EmailMessage
 
-from fastapi import HTTPException
 from passlib.context import CryptContext
+
+from src.Shared.errors import AppError
 
 from src.Shared.middlewares.auth_middleware import (
     create_access_token,
+    invalidate_user_auth_cache,
     revoke_token,
     revoke_user_tokens,
 )
@@ -31,15 +33,15 @@ _DEFAULT_PRIVACY = {"hienSdt": "BanBe", "hienEmail": "CongDong", "hienBaiViet": 
 def normalize_email(email: str) -> str:
     cleaned = email.strip().lower()
     if not _EMAIL_RE.match(cleaned) or len(cleaned) > 254:
-        raise HTTPException(status_code=400, detail="Địa chỉ email không hợp lệ.")
+        raise AppError(status_code=400, detail="Địa chỉ email không hợp lệ.")
     return cleaned
 
 
 def validate_password_policy(password: str) -> str:
     if not password or len(password) < 6:
-        raise HTTPException(status_code=400, detail="Mật khẩu phải có ít nhất 6 ký tự.")
+        raise AppError(status_code=400, detail="Mật khẩu phải có ít nhất 6 ký tự.")
     if len(password.encode("utf-8")) > 72:
-        raise HTTPException(status_code=400, detail="Mật khẩu không được vượt quá 72 byte.")
+        raise AppError(status_code=400, detail="Mật khẩu không được vượt quá 72 byte.")
     return password
 
 
@@ -99,7 +101,7 @@ def list_community_children(parent_id: int | None = None) -> list[dict]:
 def fetch_community_chain(lop_id: int) -> list[dict]:
     chain = model.get_community_chain(lop_id)
     if not chain:
-        raise HTTPException(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
+        raise AppError(status_code=404, detail="Không tìm thấy đơn vị cộng đồng.")
     return chain
 
 
@@ -116,12 +118,12 @@ def register_student(
     norm_email = normalize_email(email)
     full_name = ho_ten.strip()
     if not full_name:
-        raise HTTPException(status_code=400, detail="Họ tên không được để trống.")
+        raise AppError(status_code=400, detail="Họ tên không được để trống.")
 
     if ma_lop is not None:
         lop = model.get_active_class_by_id(ma_lop)
         if not lop:
-            raise HTTPException(status_code=400, detail="Lớp sinh hoạt không hợp lệ hoặc không còn hoạt động.")
+            raise AppError(status_code=400, detail="Lớp sinh hoạt không hợp lệ hoặc không còn hoạt động.")
 
     mssv = ma_sinh_vien.strip() if ma_sinh_vien and ma_sinh_vien.strip() else None
     phone = so_dien_thoai.strip() if so_dien_thoai and so_dien_thoai.strip() else None
@@ -145,8 +147,8 @@ def register_student(
     except ValueError as exc:
         code = str(exc)
         if code == "DUPLICATE_MSSV":
-            raise HTTPException(status_code=409, detail="Mã sinh viên đã được đăng ký.") from exc
-        raise HTTPException(status_code=409, detail="Email đã tồn tại trong hệ thống.") from exc
+            raise AppError(status_code=409, detail="Mã sinh viên đã được đăng ký.") from exc
+        raise AppError(status_code=409, detail="Email đã tồn tại trong hệ thống.") from exc
 
     token, expires_in = create_access_token(
         created["MaNguoiDung"], created["Email"], created["VaiTro"]
@@ -166,10 +168,10 @@ def login_user(*, email: str, password: str) -> dict:
     norm_email = normalize_email(email)
     user = model.get_user_by_email(norm_email)
     if not user or not verify_password(password, user.get("MatKhauHash", "")):
-        raise HTTPException(status_code=401, detail="Email hoặc mật khẩu không chính xác.")
+        raise AppError(status_code=401, detail="Email hoặc mật khẩu không chính xác.")
 
     if user.get("TrangThai") != "HoatDong":
-        raise HTTPException(status_code=403, detail="Tài khoản đã bị khóa hoặc ngừng hoạt động.")
+        raise AppError(status_code=403, detail="Tài khoản đã bị khóa hoặc ngừng hoạt động.")
 
     token, expires_in = create_access_token(
         user["MaNguoiDung"], user["Email"], user["VaiTro"]
@@ -193,7 +195,7 @@ def logout_user(token_payload: dict) -> dict:
 def get_my_profile(user_id: int) -> dict:
     user = model.get_user_by_id(user_id)
     if not user:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+        raise AppError(status_code=404, detail="Không tìm thấy người dùng.")
     chain = _load_chain_for_user(user)
     return {"ok": True, "user": sanitize_user(user, chain)}
 
@@ -201,11 +203,11 @@ def get_my_profile(user_id: int) -> dict:
 def change_password(*, user_id: int, old_password: str, new_password: str) -> dict:
     user = model.get_user_by_id(user_id)
     if not user:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+        raise AppError(status_code=404, detail="Không tìm thấy người dùng.")
     if not verify_password(old_password, user.get("MatKhauHash", "")):
-        raise HTTPException(status_code=400, detail="Mật khẩu hiện tại không đúng.")
+        raise AppError(status_code=400, detail="Mật khẩu hiện tại không đúng.")
     if old_password == new_password:
-        raise HTTPException(status_code=400, detail="Mật khẩu mới phải khác mật khẩu hiện tại.")
+        raise AppError(status_code=400, detail="Mật khẩu mới phải khác mật khẩu hiện tại.")
 
     new_hash = hash_password(new_password)
     model.update_password_hash(user_id, new_hash)
@@ -248,9 +250,9 @@ def request_forgot_otp(*, email: str) -> dict:
     norm_email = normalize_email(email)
     user = model.get_user_by_email(norm_email)
     if not user:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản với email này.")
+        raise AppError(status_code=404, detail="Không tìm thấy tài khoản với email này.")
     if user.get("TrangThai") != "HoatDong":
-        raise HTTPException(status_code=403, detail="Tài khoản đang bị khóa, không thể đặt lại mật khẩu.")
+        raise AppError(status_code=403, detail="Tài khoản đang bị khóa, không thể đặt lại mật khẩu.")
 
     otp_code = f"{secrets.randbelow(1_000_000):06d}"
     model.save_otp(user["MaNguoiDung"], otp_code, expires_minutes=10)
@@ -280,24 +282,24 @@ def reset_password_with_otp(*, email: str, otp: str, new_password: str) -> dict:
     norm_email = normalize_email(email)
     user = model.get_user_by_email(norm_email)
     if not user:
-        raise HTTPException(status_code=404, detail="Không tìm thấy tài khoản với email này.")
+        raise AppError(status_code=404, detail="Không tìm thấy tài khoản với email này.")
     if user.get("TrangThai") != "HoatDong":
-        raise HTTPException(status_code=403, detail="Tài khoản đang bị khóa.")
+        raise AppError(status_code=403, detail="Tài khoản đang bị khóa.")
 
     stored_otp = (user.get("MaOTP") or "").strip()
     expires_at = user.get("HanOTP")
     provided_otp = otp.strip()
 
     if not stored_otp or not expires_at:
-        raise HTTPException(status_code=400, detail="Chưa có yêu cầu mã OTP hoặc mã đã được sử dụng.")
+        raise AppError(status_code=400, detail="Chưa có yêu cầu mã OTP hoặc mã đã được sử dụng.")
 
     if expires_at.tzinfo is None:
         expires_at = expires_at.replace(tzinfo=UTC)
     if datetime.now(UTC) > expires_at:
-        raise HTTPException(status_code=400, detail="Mã OTP đã hết hạn, vui lòng yêu cầu mã mới.")
+        raise AppError(status_code=400, detail="Mã OTP đã hết hạn, vui lòng yêu cầu mã mới.")
 
     if not secrets.compare_digest(stored_otp, provided_otp):
-        raise HTTPException(status_code=400, detail="Mã OTP không chính xác.")
+        raise AppError(status_code=400, detail="Mã OTP không chính xác.")
 
     new_hash = hash_password(new_password)
     model.reset_password_with_otp(user["MaNguoiDung"], new_hash)
@@ -319,13 +321,13 @@ def update_profile_and_privacy(
 ) -> dict:
     existing = model.get_user_by_id(user_id)
     if not existing:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+        raise AppError(status_code=404, detail="Không tìm thấy người dùng.")
 
     updates: dict[str, object] = {}
     if ho_ten is not None:
         cleaned_name = ho_ten.strip()
         if not cleaned_name:
-            raise HTTPException(status_code=400, detail="Họ tên không được để trống.")
+            raise AppError(status_code=400, detail="Họ tên không được để trống.")
         updates["HoTen"] = cleaned_name
 
     if so_dien_thoai is not None:
@@ -340,16 +342,16 @@ def update_profile_and_privacy(
     if ma_lop is not None:
         lop = model.get_active_class_by_id(ma_lop)
         if not lop:
-            raise HTTPException(status_code=400, detail="Lớp sinh hoạt mới không hợp lệ hoặc không còn hoạt động.")
+            raise AppError(status_code=400, detail="Lớp sinh hoạt mới không hợp lệ hoặc không còn hoạt động.")
         updates["MaLop"] = ma_lop
 
     if cai_dat_rieng_tu is not None:
         merged_privacy = parse_privacy_settings(existing.get("CaiDatRiengTu"))
         for key, val in cai_dat_rieng_tu.items():
             if key not in _PRIVACY_ALLOWED_KEYS:
-                raise HTTPException(status_code=400, detail=f"Tùy chọn riêng tư không hợp lệ: {key}")
+                raise AppError(status_code=400, detail=f"Tùy chọn riêng tư không hợp lệ: {key}")
             if val not in _PRIVACY_ALLOWED_VALUES:
-                raise HTTPException(
+                raise AppError(
                     status_code=400,
                     detail=f"Giá trị quyền riêng tư '{val}' phải thuộc {sorted(_PRIVACY_ALLOWED_VALUES)}.",
                 )
@@ -359,10 +361,11 @@ def update_profile_and_privacy(
     try:
         updated = model.update_user_profile(user_id, updates)
     except ValueError as exc:
-        raise HTTPException(status_code=409, detail="Mã sinh viên đã thuộc về tài khoản khác.") from exc
+        raise AppError(status_code=409, detail="Mã sinh viên đã thuộc về tài khoản khác.") from exc
 
     if not updated:
-        raise HTTPException(status_code=404, detail="Không tìm thấy người dùng.")
+        raise AppError(status_code=404, detail="Không tìm thấy người dùng.")
+    invalidate_user_auth_cache(user_id)
     chain = _load_chain_for_user(updated)
     return {
         "ok": True,
